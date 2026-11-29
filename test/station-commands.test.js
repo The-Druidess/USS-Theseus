@@ -14,6 +14,10 @@ const A = require('./_assert.js');
 const fs = require('fs');
 const path = require('path');
 const vm = require('node:vm');
+const { makeStationBridge } = require('../sidecar/station-bridge.js');
+const { makeStationTools } = require('../sidecar/tools/builtin/station.js');
+const { makeRegistry, attachFinancialGuard } = require('../sidecar/tools/registry.js');
+const { makeStrictFinance, POLICY } = require('../sidecar/strict-finance.js');
 
 const SRC = path.join(__dirname, '..', 'frontend', 'app', 'stationcommands.js');
 const src = fs.readFileSync(SRC, 'utf8');
@@ -44,7 +48,14 @@ function boot(opts) {
     VoiceLive: opts.voiceLive,
     fetch: async (url, init) => {
       if (String(url).indexOf('/api/runs') === 0) return { ok: true, json: async () => ({ runs: opts.runs || [] }) };
-      page.acks.push(JSON.parse(init.body)); return { ok: true };
+      if (url === '/api/station/claim') {
+        const command = opts.claim && opts.claim(JSON.parse(init.body).id);
+        return { ok: !!command, json: async () => command };
+      }
+      const ack = JSON.parse(init.body);
+      page.acks.push(ack);
+      if (opts.ack) opts.ack(ack);
+      return { ok: true };
     },
     document: { addEventListener: () => {} },
     console, setTimeout, clearTimeout, Date, JSON
@@ -140,9 +151,67 @@ async function call(env, verb, args) {
   env.W.init(restartSave);
   A.eq(env.W.get(card.id).lane, 'active', 'a fresh Workstreams boot restores the durable card and lane');
   A.eq((await call(env, 'station.tasks', {})).result.tasks[0].id, card.id, 'the post-restart model read and UI store identify the same card');
-  const removed = await call(env, 'station.manage_task', { task: card.id, action: 'remove' });
+  const ambiguous = await call(env, 'station.manage_task', { task: 'Fix release check', action: 'remove', exactTaskId: true });
+  A.eq(ambiguous.ok, false, 'a Slack-approved removal cannot resolve a title instead of its exact ID');
+  A.ok(!!env.W.get(card.id), 'the task remains after a non-ID removal request');
+  const removed = await call(env, 'station.manage_task', { task: card.id, action: 'remove', exactTaskId: true });
   A.eq(removed.ok, true, 'remove persists');
   A.ok(env.page.save.deletedIds.indexOf(card.id) >= 0, 'its durable tombstone prevents restart resurrection');
+}
+
+{
+  let command = null;
+  const env = boot({ claim: () => command });
+  const card = env.W.create('Protected task', { kind: 'task', activate: false });
+  const denied = await call(env, 'station.remove_approved_task', { task: card.id, action: 'remove' });
+  A.eq(denied.ok, false, 'an unavailable claim does not remove a task');
+  A.ok(!!env.W.get(card.id), 'the task survives a refused claim');
+  command = { verb: 'station.remove_approved_task', claimToken: 'secret',
+    args: { task: card.id, action: 'remove', exactTaskId: true } };
+  const approved = await call(env, 'station.remove_approved_task', { task: 'wrong-card', action: 'remove' });
+  A.eq(approved.ok, true, 'the page executes the claimed command');
+  A.ok(!env.W.get(card.id), 'the page uses the server-authorized arguments rather than the event arguments');
+}
+
+{
+  let env, emitted;
+  const bridge = makeStationBridge({
+    newId: () => 'protected-removal',
+    emit: (name, payload) => { emitted = payload; }
+  });
+  env = boot({ claim: id => bridge.claim(id), ack: ack => bridge.ack(ack.id, ack) });
+  const card = env.W.create('Approved task', { kind: 'task', activate: false });
+  const finance = makeStrictFinance({
+    read: () => ({ ...POLICY, version: 1, enabled: true, mode: 'local-only', localModels: ['qwen3:14b'] }),
+    onError() {}
+  });
+  const registry = makeRegistry();
+  registry.register(makeStationTools({ station: bridge }).taskManageTool);
+  attachFinancialGuard((call, tool, ctx) => finance.assertTool(call, tool, ctx));
+  try {
+    const controller = new AbortController();
+    const ctx = { agentId: 'agent', signal: controller.signal, canUse: () => ({ ok: true }),
+      requestCommanderApproval: async () => ({ decision: 'once', isValid: () => true }) };
+    const pending = registry.dispatch({ id: 'tool-1', name: 'task.manage', args: { task: card.id, action: 'remove' } }, ctx);
+    for (let i = 0; i < 10 && !emitted; i++) await new Promise(resolve => setTimeout(resolve, 0));
+    A.ok(!!emitted, 'approved removal reaches the real station bridge');
+    await env.S.run(emitted.id, emitted.verb, emitted.args);
+    A.eq((await pending).isError, false, 'the real registry and page complete the claimed removal');
+    A.ok(!env.W.get(card.id), 'the claimed operation removes the exact task');
+
+    const second = env.W.create('Cancelled task', { kind: 'task', activate: false });
+    emitted = null;
+    const stopping = new AbortController();
+    const cancelled = registry.dispatch({ id: 'tool-2', name: 'task.manage', args: { task: second.id, action: 'remove' } },
+      { ...ctx, signal: stopping.signal });
+    for (let i = 0; i < 10 && !emitted; i++) await new Promise(resolve => setTimeout(resolve, 0));
+    A.ok(!!emitted, 'the cancelled removal was already broadcast');
+    stopping.abort();
+    await env.S.run(emitted.id, emitted.verb, emitted.args);
+    const result = await cancelled;
+    A.ok(result.isError || /^REFUSED:/.test(result.content), 'the stopped operation is not reported as successful');
+    A.ok(!!env.W.get(second.id), 'a late page event cannot remove the cancelled task');
+  } finally { attachFinancialGuard(null); }
 }
 
 {

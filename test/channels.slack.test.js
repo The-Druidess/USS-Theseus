@@ -3,6 +3,7 @@
    network — injected fake fetch + fake WebSocketImpl. */
 'use strict';
 const A = require('./_assert.js');
+const assert = require('node:assert/strict');
 const { makeSlackTransport } = require('../sidecar/channels/slack.transport.js');
 const { makeSlackAdapter, normalize, parseSlackTokens, MAX_MESSAGE_LENGTH } = require('../sidecar/channels/slack.js');
 
@@ -150,13 +151,33 @@ class FakeWS {
 
     let resolvePoll;
     const pending = new Promise(resolve => { resolvePoll = resolve; });
-    const t2 = makeSlackTransport({ fetch: () => pending, botToken: 'xoxb-1', appToken: 'xapp-2', WebSocketImpl: CountingWS });
+    let requests = 0;
+    const t2 = makeSlackTransport({
+      fetch: () => ++requests === 1 ? pending : Promise.resolve(jres(200, { ok: true, url: 'wss://slack.test/socket' })),
+      botToken: 'xoxb-1', appToken: 'xapp-2', WebSocketImpl: CountingWS, parkMs: 1
+    });
     const controller = new AbortController();
     const poll = t2.getUpdates({ signal: controller.signal });
     controller.abort();
     resolvePoll(jres(200, { ok: true, url: 'wss://slack.test/socket' }));
-    A.eq(await poll, [], 'aborted poll completes without opening a socket');
+    await assert.rejects(poll, { name: 'AbortError' });
     A.eq(sockets, 0, 'aborting an in-flight poll prevents a late socket');
+    A.eq(await t2.getUpdates({}), [], 'a later poll reconnects after a poll deadline');
+    A.eq(sockets, 1, 'a poll deadline does not permanently stop the transport');
+    t2.disconnect();
+  }
+
+  {
+    const controller = new AbortController();
+    const t = makeSlackTransport({
+      fetch: async () => jres(200, { ok: true, url: 'wss://slack.test/socket' }),
+      botToken: 'xoxb-1', appToken: 'xapp-2', WebSocketImpl: FakeWS,
+      sleep: async () => { controller.abort(); }
+    });
+    await assert.rejects(t.getUpdates({ signal: controller.signal }), { name: 'AbortError' });
+    A.ok(FakeWS.last.closed, 'an aborted poll closes its socket');
+    A.eq(await t.getUpdates({}), [], 'a subsequent poll opens a fresh socket');
+    t.disconnect();
   }
 
   // Slack events must reach durable intake before their socket envelope is acknowledged.

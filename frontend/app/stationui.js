@@ -2116,7 +2116,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       // NAME — read-only with a ✎ rename affordance, or an inline editor while agEdit['__name'] is set (wired in wireHead).
       (agEdit['__name']
         ? '<div class="ag-name-edit">' +
-            '<input id="ag-rename-in" class="ag-name-input" type="text" maxlength="18" spellcheck="false" autocomplete="off" value="' + esc(a.name) + '" aria-label="Rename agent" style="color:' + esc(a.color) + '">' +
+            '<input id="ag-rename-in" class="ag-name-input" type="text" maxlength="32" spellcheck="false" autocomplete="off" value="' + esc(a.name) + '" aria-label="Rename agent" style="color:' + esc(a.color) + '">' +
             '<button class="ag-name-ok" id="ag-rename-save" title="save name" aria-label="Save name">✓</button>' +
             '<button class="ag-name-x" id="ag-rename-cancel" title="cancel" aria-label="Cancel rename">✕</button></div>'
         : '<div class="ag-name" style="color:' + esc(a.color) + '">' + esc(a.name) +
@@ -3417,7 +3417,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       if (!(access.config && access.config.setName)) { notify('rename unavailable', 'bad'); rerender('agents'); return; }
       const ok = access.config.setName(a && a.id, val);
       if (ok === false) { notify('could not rename', 'bad'); sfx('bad'); rerender('agents'); return; }
-      notify('renamed to ' + val.replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 18), 'good');
+      notify('renamed to ' + val.replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 32), 'good');
       sfx('click'); rerender('agents');
     };
     const rin = body.querySelector('#ag-rename-in');
@@ -9007,7 +9007,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
   // value, the same dim-label-over-bright-value grammar the bench widgets use. Deliberately strict:
   // the whole prefix must be caps/digits/separators and short, so ordinary prose ("Keep Computer Awake
   // failed: …", "could not reach the station") never gets chopped. No match = one plain message line.
-  const TOAST_LABEL_RE = /^([A-Z][A-Z0-9 ·/&+._-]{0,17}):[  ]+(\S.*)$/;
+  const TOAST_LABEL_RE = /^([A-Z][A-Z0-9 ·/&+._-]{0,31}):[  ]+(\S.*)$/;
   function splitToastLabel(text) {
     const m = TOAST_LABEL_RE.exec(String(text || ''));
     return m ? { label: m[1].trim(), body: m[2].trim() } : { label: '', body: String(text || '') };

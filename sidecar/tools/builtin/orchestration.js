@@ -431,8 +431,11 @@
     function workerWire(ident) {
       const wanted = (ident && ident.provider) ? String(ident.provider) : '';
       const ownModel = (ident && ident.model) ? String(ident.model) : '';
-      if (!wanted || wanted === provider || !ownModel) {
+      if (!wanted || wanted === provider) {
         return { provider, key, baseUrl, model: ownModel || model, note: '' };
+      }
+      if (!ownModel) {
+        return { provider, key, baseUrl, model, note: 'worker provider "' + wanted + '" has no selected model — ran on the lead\'s model instead' };
       }
       const auth = providerAuth ? providerAuth(wanted) : null;
       if (auth) return { provider: auth.provider || wanted, key: auth.key || '', baseUrl: auth.baseUrl || '', model: ownModel, note: '' };
@@ -580,6 +583,7 @@
       },
       run: async (args, ctx) => {
         if (typeof runOnce !== 'function') return { content: 'orchestration unavailable (no run host)', summary: 'error' };
+        const background = args.background === true, parallel = args.parallel === true;
         const leadId = (ctx && ctx.agentId) || 'agent';
         const crew = roster() || new Map();
         // NO SILENT CAPS (2026-07-26 orchestration audit): the cap used to `slice(0, maxWorkers)` and say nothing,
@@ -628,6 +632,11 @@
           o2 = o2 || {};
           if (job.error) return { agentId: job.agentId, reason: 'error', result: job.error, usd: 0 };
           const wire = workerWire(job.ident);   // the worker's OWN provider+model when resolvable (see workerWire)
+          const workerProject = projectOptions(job.sessionContext || ctx);
+          if (typeof deps.preflightWorker === 'function') {
+            try { deps.preflightWorker(wire, workerProject); }
+            catch (e) { return { agentId: job.agentId, reason: 'refused', result: 'worker not started: ' + ((e && e.message) || e), usd: 0 }; }
+          }
           // PER-WORKER WALL CLOCK (2026-07-26 audit finding A). Before this, the ONLY clock was the registry's
           // tool timeout over the WHOLE dispatch: one slow worker ate the shared budget, the registry rejected, and
           // every ALREADY-COMPLETED worker's result was thrown away — the lead received the string "team.dispatch
@@ -669,7 +678,7 @@
           noteSessionActivity('station.dispatch_start', job, workerRunId);
           try {
             result = await runOnce({
-              ...projectOptions(job.sessionContext || ctx), ...connectorOptions(ctx),
+              ...workerProject, ...connectorOptions(ctx),
               key: wire.key, provider: wire.provider, baseUrl: wire.baseUrl,
               // Class Loadouts S1: the WORKER runs at its OWN class-applied reasoning effort (roster record), not the
               // lead's — a dispatched specialist honors its loadout. Falls back to the lead's effort when unset.
@@ -722,7 +731,7 @@
             const repairRunId = newId();
             const repair = await runOnce({
               outputOnly: true,
-              ...projectOptions(job.sessionContext || ctx), ...connectorOptions(ctx),
+              ...workerProject, ...connectorOptions(ctx),
               key: wire.key, provider: wire.provider, baseUrl: wire.baseUrl,
               reasoningEffort: (job.ident && job.ident.reasoningEffort) || reasoningEffort,
               model: wire.model, system: workerSystem((job.ident && job.ident.system) || ''),
@@ -782,7 +791,7 @@
           return row;
         };
 
-        if (args.background) {
+        if (background) {
           if (!subagents || typeof subagents.start !== 'function') return { content: 'background subagents unavailable (no subagent manager)', summary: 'error' };
           const started = jobs.map(job => {
             if (job.error) return { agentId: job.agentId, reason: 'error', result: job.error };
@@ -809,7 +818,7 @@
            THE WALL CLOCK divides across waves the same way it divides across sequential workers: each wave gets a
            fair share of what is LEFT, so an early fast wave donates its unused time to the ones behind it. */
         const startedAt = now();
-        const size = args.parallel ? waveSize(jobs.length) : 1;
+        const size = parallel ? waveSize(jobs.length) : 1;
         const waves = [];
         for (let i = 0; i < jobs.length; i += size) waves.push(jobs.slice(i, i + size));
         const leftAt = (w) => hasClock

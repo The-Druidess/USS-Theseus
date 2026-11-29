@@ -37,6 +37,8 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
     assert.equal(status.body.enforcement.audit.durable, true);
     assert.equal((await f.json('GET', '/api/spotify/status')).status, 200);
     assert.equal((await f.json('POST', '/api/activity', {})).status, 200);
+    assert.equal((await f.json('POST', '/api/station/claim', { id: 'not-an-active-command' })).status, 409,
+      'strict finance admits the local claim route without granting an unknown command');
     const currentPosture = (await f.json('GET', '/api/autonomy/posture')).body.summary;
     const wait = { posture: { v: 1, initiative: 'wait', reach: currentPosture.reach,
       leashPerDay: currentPosture.leashPerDay }, resumeHalt: false };
@@ -182,4 +184,64 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
     await f.dispose();
     await new Promise(resolve => paid.close(resolve));
   }
+
+  const delegated = SidecarFixture.create({
+    entry: path.resolve(__dirname, 'helpers', 'strict-finance-host.cjs'),
+    env: { STARNET_LIVE_PRICES: '0', STARNET_AUX_BUDGET: '0', STARNET_TEST_DELEGATION: '1',
+      STARNET_DEFAULT_MODEL: 'qwen3.5:4b', STARNET_DEFAULT_PROVIDER: 'ollama',
+      STARNET_OLLAMA_BASE: 'http://127.0.0.1:11434/v1', SKYNET_FULL_ACCESS: '1' },
+  });
+  try {
+    enable(delegated.workspace, ['qwen3.5:4b']);
+    await delegated.start();
+    const roster = await delegated.json('POST', '/api/roster', { agents: [
+      { agentId: 'agent', name: 'COMMANDER', system: 'FINANCE_TEST_LEAD', model: 'qwen3.5:4b', provider: 'ollama' },
+      { agentId: 'researcher', name: 'RESEARCHER', system: 'FINANCE_TEST_WORKER', model: 'qwen3.5:4b', provider: 'ollama' }
+    ] });
+    assert.equal(roster.status, 200);
+    const result = await delegated.json('POST', '/api/run', {
+      agentId: 'agent', isTask: true, approval: 'full', provider: 'ollama', model: 'qwen3.5:4b',
+      baseUrl: 'http://127.0.0.1:11434/v1', system: 'FINANCE_TEST_LEAD',
+      messages: [{ role: 'user', content: 'Delegate the review to the researcher.' }]
+    }, { signal: AbortSignal.timeout(30000) });
+    assert.match(result.text, /Delegation finished/, 'the lead completes a real delegated run');
+    const records = fs.readFileSync(path.join(delegated.workspace, 'inference-calls.jsonl'), 'utf8')
+      .trim().split('\n').map(line => JSON.parse(line));
+    const worker = records.filter(record => record.system.includes('FINANCE_TEST_WORKER'));
+    assert(worker.length >= 2, 'the worker actually reached the local inference adapter');
+    assert(worker.some(record => record.toolResults.some(text => /Strict finance/.test(text))),
+      'the worker received the actual finance refusal for its write');
+    assert.equal(fs.existsSync(path.join(delegated.workspace, 'researcher', 'should-not-exist.txt')), false,
+      'the rejected worker write did not create a file');
+    assert.equal((await delegated.json('POST', '/api/roster', { agents: [
+      { agentId: 'agent', name: 'COMMANDER', system: 'FINANCE_TEST_LEAD', model: 'qwen3.5:4b', provider: 'ollama' },
+      { agentId: 'researcher', name: 'RESEARCHER', system: 'FINANCE_TEST_WORKER', model: 'unapproved:latest', provider: 'ollama' }
+    ] })).status, 200);
+    await delegated.json('POST', '/api/run', {
+      agentId: 'agent', isTask: true, approval: 'full', provider: 'ollama', model: 'qwen3.5:4b',
+      baseUrl: 'http://127.0.0.1:11434/v1', system: 'FINANCE_TEST_LEAD',
+      messages: [{ role: 'user', content: 'Delegate the review to the researcher.' }]
+    }, { signal: AbortSignal.timeout(30000) });
+    const later = fs.readFileSync(path.join(delegated.workspace, 'inference-calls.jsonl'), 'utf8')
+      .trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(later.filter(record => record.system.includes('FINANCE_TEST_WORKER')).length, worker.length,
+      'an unapproved pinned model never starts a worker inference');
+    assert(later.slice(records.length).some(record => record.toolResults.some(text => /worker not started.*Strict finance/.test(text))),
+      'the lead sees the worker model refusal');
+    assert.equal((await delegated.json('POST', '/api/roster', { agents: [
+      { agentId: 'agent', name: 'COMMANDER', system: 'FINANCE_TEST_LEAD', model: 'qwen3.5:4b', provider: 'ollama' },
+      { agentId: 'researcher', name: 'RESEARCHER', system: 'FINANCE_TEST_WORKER', provider: 'openrouter' }
+    ] })).status, 200);
+    await delegated.json('POST', '/api/run', {
+      agentId: 'agent', isTask: true, approval: 'full', provider: 'ollama', model: 'qwen3.5:4b',
+      baseUrl: 'http://127.0.0.1:11434/v1', system: 'FINANCE_TEST_LEAD',
+      messages: [{ role: 'user', content: 'Delegate the review to the researcher.' }]
+    }, { signal: AbortSignal.timeout(30000) });
+    const providerOnly = fs.readFileSync(path.join(delegated.workspace, 'inference-calls.jsonl'), 'utf8')
+      .trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(providerOnly.filter(record => record.system.includes('FINANCE_TEST_WORKER')).length, worker.length,
+      'a provider-only pin cannot start with a silently substituted local model');
+    assert(providerOnly.slice(later.length).some(record => record.toolResults.some(text => /worker not started.*Strict finance/.test(text))),
+      'the lead sees the provider-only fallback refusal');
+  } finally { await delegated.dispose(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

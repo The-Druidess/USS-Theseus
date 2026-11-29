@@ -243,6 +243,25 @@
     return {
       assertSlackInboxSafe() { return assertSlackJournal(inboxFile(), 'inbox', slackMarker(inboxFile())); },
       assertSlackOutboxSafe() { return assertSlackJournal(outboxFile(), 'outbox', slackMarker(outboxFile())); },
+      assertSlackChatMapSafe() {
+        const file = chatMapFile();
+        let text;
+        try { text = fs.readFileSync(file, 'utf8'); }
+        catch (e) {
+          if (!e || e.code !== 'ENOENT') throw new Error('Slack chat map cannot be read.');
+          try { fs.readFileSync(file + '.bak', 'utf8'); }
+          catch (backupError) {
+            if (backupError && backupError.code === 'ENOENT') return;
+            throw new Error('Slack chat map backup cannot be read.');
+          }
+          throw new Error('Slack chat map is missing; reconciliation is required.');
+        }
+        let data;
+        try { data = JSON.parse(text); } catch (_) { throw new Error('Slack chat map is corrupt; reconciliation is required.'); }
+        if (!data || !data.chats || typeof data.chats !== 'object' || Array.isArray(data.chats)) {
+          throw new Error('Slack chat map is invalid; reconciliation is required.');
+        }
+      },
       slackReviewStatus() {
         this.assertSlackInboxSafe();
         this.assertSlackOutboxSafe();

@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const { makeStrictFinance, POLICY, periodKeys, calendarTotals, validateConfig, CODE } = require('../sidecar/strict-finance.js');
 const { makeRegistry, attachFinancialGuard } = require('../sidecar/tools/registry.js');
 const { classifyApiError } = require('../sidecar/providers/errorClass.js');
+const { makeManualReadTool } = require('../sidecar/tools/builtin/manual-read.js');
+const { makeStationTools } = require('../sidecar/tools/builtin/station.js');
 
 const config = { ...POLICY, version: 1, enabled: true, mode: 'local-only', localModels: ['qwen3.5:4b'] };
 const make = (read = () => config) => makeStrictFinance({ read, onError() {} });
@@ -69,6 +71,10 @@ for (const url of ['/api/lifecycle/quit', '/api/subagents/interrupt']) {
   assert.equal(guard.routeRefusal('POST', url), null);
   assert.equal(corrupt.routeRefusal('POST', url), null, 'shutdown remains available with a corrupt finance policy');
 }
+for (const g of [guard, corrupt]) {
+  assert.equal(g.routeRefusal('POST', '/api/channels/handoff'), null, 'finance must not block local human routing changes');
+}
+assert.match(guard.routeRefusal('PUT', '/api/channels/handoff'), /Strict finance/);
 for (const name of ['team.interrupt', 'terminal.interrupt', 'terminal.stop', 'shell.bg.kill']) {
   guard.assertTool({ name }, { provenance: 'host' });
   corrupt.assertTool({ name }, { provenance: 'host' });
@@ -237,6 +243,36 @@ async function main() {
   assert.equal(slackCalls.length, 2, 'invalid Slack requests never reach the network');
   guard.assertTool({ name: 'crew.directive' }, { provenance: 'host' });
   assert.throws(() => guard.assertTool({ name: 'crew.directive' }, { provenance: 'connector' }), /Strict finance/);
+  for (const name of ['manual.read']) {
+    guard.assertTool({ name }, { provenance: 'host' });
+    denied(() => guard.assertTool({ name }, { provenance: 'connector' }));
+  }
+  for (const name of ['fs.read', 'fs.write', 'fs.search', 'browser.open']) denied(() => guard.assertTool({ name }, { provenance: 'host' }));
+  const dispatch = { name: 'team.dispatch', args: { workers: [{ agentId: 'worker', prompt: 'review' }] } };
+  guard.assertTool(dispatch, { provenance: 'host' }, { agentId: 'agent' });
+  denied(() => guard.assertTool(dispatch, { provenance: 'host' }, { agentId: 'worker' }));
+  denied(() => guard.assertTool(dispatch, { provenance: 'connector' }, { agentId: 'agent' }));
+  denied(() => guard.assertTool(dispatch, { provenance: 'host' }, { agentId: 'agent', projectRoot: 'project' }));
+  denied(() => guard.assertTool(dispatch, { provenance: 'host' }, { agentId: 'agent', projectCwd: 'project' }));
+  denied(() => guard.assertTool({ ...dispatch, args: { ...dispatch.args, background: true } }, { provenance: 'host' }, { agentId: 'agent' }));
+  denied(() => guard.assertTool({ ...dispatch, args: { workers: [{ agentId: 'worker', prompt: 'review', session: 'project' }] } },
+    { provenance: 'host' }, { agentId: 'agent' }));
+  denied(() => corrupt.assertTool(dispatch, { provenance: 'host' }, { agentId: 'agent' }));
+  denied(() => noAudit.assertTool(dispatch, { provenance: 'host' }, { agentId: 'agent' }));
+  for (const name of ['task.list', 'task.create', 'routine.list']) {
+    guard.assertTool({ name }, { provenance: 'host' }, { agentId: 'agent' });
+    denied(() => guard.assertTool({ name }, { provenance: 'host' }, { agentId: 'worker' }));
+    denied(() => guard.assertTool({ name }, { provenance: 'connector' }, { agentId: 'agent' }));
+    denied(() => corrupt.assertTool({ name }, { provenance: 'host' }, { agentId: 'agent' }));
+    denied(() => noAudit.assertTool({ name }, { provenance: 'host' }, { agentId: 'agent' }));
+  }
+  assert.equal(guard.assertTool({ name: 'task.manage', args: { action: 'remove' } }, { provenance: 'host' }, { agentId: 'agent' }).requireSlackApproval, true);
+  assert.equal(off.assertTool({ name: 'task.manage', args: { action: 'remove' } }, { provenance: 'host' }, { agentId: 'agent' }).requireSlackApproval, true);
+  denied(() => guard.assertTool({ name: 'task.manage', args: { action: 'remove' } }, { provenance: 'host' }, { agentId: 'worker' }));
+  denied(() => off.assertTool({ name: 'task.manage', args: { action: 'remove' } }, { provenance: 'host' }, { agentId: 'worker' }));
+  denied(() => off.assertTool({ name: 'task.manage', args: { action: 'remove' } }, { provenance: 'host' }));
+  denied(() => guard.assertTool({ name: 'task.manage', args: { action: 'remove' } }, { provenance: 'connector' }, { agentId: 'agent' }));
+  denied(() => corrupt.assertTool({ name: 'task.manage', args: { action: 'remove' } }, { provenance: 'host' }, { agentId: 'agent' }));
   let calls = 0;
   const fetchImpl = async (url, init) => { calls++; assert.equal(init.redirect, 'manual'); return { status: 200 }; };
   for (const address of ['https://api.anthropic.com/v1/messages', 'https://api.pixellab.ai/mcp',
@@ -258,10 +294,11 @@ async function main() {
     run: async () => { ran++; return 'done'; },
   }, { provenance });
   register('station.status');
+  register('manual.read');
   register('mcp.free', 'connector');
   register('shell.exec');
   register('station.control');
-  attachFinancialGuard((call, tool) => guard.assertTool(call, tool));
+  attachFinancialGuard((call, tool, ctx) => guard.assertTool(call, tool, ctx));
   try {
     const ctx = { authorize: async () => ({ ok: true }), consent: async () => { consents++; return { allow: true }; },
       hooks: { invoke: async () => { hooks++; return {}; } } };
@@ -275,8 +312,102 @@ async function main() {
     assert.equal(hooks, 0, 'plugins cannot run ahead of the strict gate');
     assert.equal((await registry.dispatch({ id: 'read', name: 'station.status', args: {} }, ctx)).isError, false);
     assert.equal(ran, 1);
+    for (const name of ['manual.read']) {
+      assert.equal((await registry.dispatch({ id: name, name, args: {} }, ctx)).isError, false, name + ' passes the finance gate');
+    }
+    assert.equal(ran, 2);
     assert.equal((await registry.dispatch({ id: 'stop', name: 'station.control', args: { action: 'estop.engage' } }, ctx)).isError, false);
-    assert.equal(ran, 2, 'existing safety stop still passes its normal consent gate');
+    assert.equal(ran, 3, 'existing safety stop still passes its normal consent gate');
+    const local = makeRegistry();
+    local.register(makeManualReadTool().tool);
+    const manual = { id: 'manual', name: 'manual.read', args: { section: 'concepts' } };
+    const readCtx = { agentId: 'agent', canUse: () => ({ ok: true }) };
+    assert.equal((await local.dispatch(manual, readCtx)).isError, false);
+    assert.equal((await local.dispatch(manual, { ...readCtx, canUse: () => ({ ok: false, reason: 'not equipped' }) })).isError, true);
+    let dispatched = 0;
+    local.register({ name: 'team.dispatch', capability: 'orchestrator', scope: 'execute',
+      schema: { type: 'object' }, run: async () => { dispatched++; return 'done'; } });
+    const guardedDispatch = () => ({ name: 'team.dispatch', args: { workers: [{ agentId: 'worker', prompt: 'review' }] } });
+    const changed = guardedDispatch();
+    assert.equal((await local.dispatch(changed, { ...readCtx, hooks: { invoke: async () => {
+      changed.args.background = true; return {};
+    } } })).isError, true, 'a hook cannot widen an admitted dispatch');
+    const actualCtx = { ...readCtx };
+    actualCtx.beforeToolExecute = async () => { actualCtx.projectRoot = 'project'; return { ok: true }; };
+    assert.equal((await local.dispatch(guardedDispatch(), actualCtx)).isError, true, 'project scope is checked again at dispatch');
+    assert.equal(dispatched, 0, 'neither widened dispatch ran');
+    const callsToStation = [];
+    const station = makeStationTools({ station: { request: async (verb, args, options) => {
+      if (options && !options.claim()) return { ok: false, error: 'revoked' };
+      callsToStation.push({ verb, args });
+      return { ok: true, result: { count: 0, created: true, title: args.title } };
+    } } });
+    local.register(station.taskListTool);
+    local.register(station.taskCreateTool);
+    local.register(station.taskManageTool);
+    const create = { id: 'task', name: 'task.create', args: { title: 'Review operations' } };
+    assert.equal((await local.dispatch(create, readCtx)).isError, false);
+    assert.equal(callsToStation[0].verb, 'station.new_task');
+    assert.equal((await local.dispatch(create, { ...readCtx, agentId: 'worker' })).isError, true);
+    assert.equal((await local.dispatch(create, { ...readCtx, canUse: () => ({ ok: false }) })).isError, true);
+    assert.equal(callsToStation.length, 1, 'other agents and missing capabilities cannot create a task');
+    for (const action of ['move', 'rename', 'assign', 'archive', 'restore']) {
+      assert.equal((await local.dispatch({ id: action, name: 'task.manage', args: { task: 'card', action } }, readCtx)).isError, false,
+        action + ' is admitted without deletion approval');
+      assert.equal((await local.dispatch({ id: action, name: 'task.manage', args: { task: 'card', action } },
+        { ...readCtx, agentId: 'worker' })).isError, true, 'the exception is restricted to Commander');
+    }
+    assert.equal(callsToStation.length, 6);
+    for (const financialGuard of [guard, off]) {
+      attachFinancialGuard((call, tool, ctx) => financialGuard.assertTool(call, tool, ctx));
+      const changedTask = { id: 'changed-task', name: 'task.manage', args: { task: 'card', action: 'rename', title: 'New title' } };
+      const out = await local.dispatch(changedTask, { ...readCtx, beforeToolExecute: async () => {
+        changedTask.args.action = 'remove';
+        return { ok: true };
+      } });
+      assert.equal(out.isError, true, 'an admitted task edit cannot become a removal after admission');
+      assert.match(out.content, /task action or its authority changed/);
+    }
+    attachFinancialGuard((call, tool, ctx) => guard.assertTool(call, tool, ctx));
+    const changedAuthority = { ...readCtx };
+    changedAuthority.beforeToolExecute = async () => { changedAuthority.agentId = 'worker'; return { ok: true }; };
+    const authorityResult = await local.dispatch(
+      { id: 'changed-authority', name: 'task.manage', args: { task: 'card', action: 'rename', title: 'New title' } },
+      changedAuthority
+    );
+    assert.equal(authorityResult.isError, true, 'Commander-only task edits recheck the acting identity');
+    assert.equal(callsToStation.length, 6, 'neither altered task operation reached the station');
+    for (const tool of [station.createTool, station.focusTool]) local.register(tool);
+    assert.equal((await local.dispatch({ id: 'new', name: 'session.create', args: { title: 'Review' } }, readCtx)).isError, false);
+    assert.equal((await local.dispatch({ id: 'focus', name: 'session.focus', args: { session: 'Review' } }, readCtx)).isError, false);
+    assert.equal((await local.dispatch({ id: 'new-worker', name: 'session.create', args: { title: 'Review' } },
+      { ...readCtx, agentId: 'worker' })).isError, true);
+    const remove = { id: 'remove', name: 'task.manage', args: { task: 'card', action: 'remove' } };
+    assert.equal((await local.dispatch(remove, readCtx)).isError, true, 'missing Slack approval fails closed');
+    assert.equal((await local.dispatch(remove, { ...readCtx, requestCommanderApproval: async () => 'deny' })).isError, true);
+    let prompts = 0;
+    const approvalCtx = { ...readCtx, requestCommanderApproval: async () => { prompts++; return { decision: 'once', isValid: () => true }; },
+      consent: async () => { throw new Error('ordinary consent cannot replace Slack approval'); } };
+    assert.equal((await local.dispatch(remove, { ...approvalCtx, canUse: () => ({ ok: false }) })).isError, true);
+    assert.equal(prompts, 0, 'capability denial precedes the Slack prompt');
+    assert.equal((await local.dispatch(remove, { ...approvalCtx, requestCommanderApproval: async () => {
+      remove.args.task = 'different-card'; return { decision: 'once', isValid: () => true };
+    } })).isError, true, 'changing the operation invalidates approval');
+    remove.args.task = 'card';
+    assert.equal((await local.dispatch(remove, { ...approvalCtx, hooks: { invoke: async () => {
+      remove.args.task = 'different-card'; return {};
+    } } })).isError, true, 'a hook cannot change the approved operation');
+    remove.args.task = 'card';
+    let capability = true;
+    assert.equal((await local.dispatch(remove, { ...approvalCtx, canUse: () => ({ ok: capability }),
+      beforeToolExecute: async () => { capability = false; return { ok: true }; } })).isError, true,
+    'revoked capability stops an already approved operation');
+    assert.equal((await local.dispatch(remove, approvalCtx)).isError, false);
+    assert.equal(callsToStation[8].verb, 'station.remove_approved_task');
+    assert.equal(callsToStation[8].args.action, 'remove');
+    assert.equal(callsToStation[8].args.exactTaskId, true);
+    assert.equal(prompts, 3);
+    assert.equal(callsToStation.length, 9, 'only a freshly approved removal reaches the station');
     const concurrent = await Promise.all(Array.from({ length: 30 }, () => guard.fetch(fetchImpl, 'https://paid.example/call').then(() => false, () => true)));
     assert(concurrent.every(Boolean));
     assert.equal(calls, 2, 'concurrent paid attempts cannot reserve or spend anything');

@@ -104,8 +104,10 @@ const ids = () => { let i = 0; return () => 'r' + (++i); };
       send: async (chatId, text) => { sent.push({ chatId, text }); return { ok: true, messageId: 'm' }; }
     };
     const { hub, adapter } = wireChannel(reg.get(c.id), {
-      hub: { runOnce, store: c.id === 'slack' ? journalStore() : fakeStore(), directHash: digest, secrets: () => ({ key: 'k', model: 'm' }), classify: () => false, newId: ids() },
-      adapter: { transport, clock: { now: () => 1 }, sleep: () => Promise.resolve() }
+      hub: { runOnce, store: c.id === 'slack' ? journalStore() : fakeStore(), directHash: digest,
+        authorizeSlackAgent: () => ({ ok: true }), authorizeSlackDirect: () => true,
+        secrets: () => ({ key: 'k', model: 'm' }), classify: () => false, newId: ids() },
+      adapter: { transport, ownerUserId: c.id === 'slack' ? 'OWNER' : undefined, clock: { now: () => 1 }, sleep: () => Promise.resolve() }
     });
     A.ok(hub && typeof hub.onInbound === 'function', c.id + ': a real makeChannelHub backs the channel');
     if (c.id === 'slack') {

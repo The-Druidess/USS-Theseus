@@ -446,7 +446,61 @@
     const editMessage = typeof o.editMessage === 'function' ? o.editMessage : null;
     const askConsent = typeof o.askConsent === 'function' ? o.askConsent : null;
     const resolveConsent = typeof o.resolveConsent === 'function' ? o.resolveConsent : null;
+    const authorizeSlackAgent = typeof o.authorizeSlackAgent === 'function' ? o.authorizeSlackAgent : null;
+    const authorizeSlackDirect = typeof o.authorizeSlackDirect === 'function' ? o.authorizeSlackDirect : null;
+    function slackAgentAllowed(agentId) {
+      if (channel !== 'slack') return true;
+      if (!authorizeSlackAgent) return false;
+      try { return authorizeSlackAgent(agentId).ok === true; }
+      catch (e) { failNote('channels.slack.clearance', e); return false; }
+    }
     const buttonsOk = !!(prompts && answerCallback);   // the minimum to render a tappable keyboard at all
+    const slackConsentOk = channel === 'slack' && !!askConsent && !!resolveConsent;
+    const slackConsentPrompts = new Map();
+    const canPrompt = buttonsOk && !!askConsent && !!resolveConsent;
+    function settleSlackConsent(entry, decision) {
+      if (slackConsentPrompts.get(entry.token) !== entry) return false;
+      slackConsentPrompts.delete(entry.token);
+      return resolveConsent(entry.runId, entry.promptId, decision) === true;
+    }
+    function askSlackConsent(chatId, agentId, runId, signal, call, tool, requireBoundAgent) {
+      let entry = null;
+      const waiting = askConsent({
+        agentId, runId, signal, call, tool, fullDetails: true, requireExactDetails: !!requireBoundAgent,
+        onPrompt: (promptId, fields) => {
+          const token = String(newId());
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(token) || slackConsentPrompts.has(token) || slackConsentPrompts.size >= 200) {
+            resolveConsent(runId, promptId, 'deny');
+            return;
+          }
+          entry = { token, chatId: String(chatId), agentId, runId, promptId, delivered: false, requireBoundAgent: !!requireBoundAgent };
+          slackConsentPrompts.set(token, entry);
+          const details = fields && fields.argsFull;
+          const body = 'Permission needed: ' + String((fields && fields.tool) || 'tool')
+            + ' (' + String((fields && fields.scope) || 'write') + ')\n'
+            + (typeof details === 'string' ? details : '')
+            + '\n\nReply permission allow ' + token + ' or permission deny ' + token
+            + '. Approval applies once. No reply means deny.';
+          if (typeof details !== 'string' || body.length > maxMessageLength) {
+            settleSlackConsent(entry, 'deny');
+            Promise.resolve(deliver(chatId, 'Permission denied: the complete request could not be displayed in Slack.', runId, 'prompt'))
+              .catch(e => failNote('channels.slack.consent.notice', e));
+            return;
+          }
+          Promise.resolve(deliver(chatId, body, runId, 'prompt')).then(result => {
+            if (slackConsentPrompts.get(token) !== entry) return;
+            if (result && result.ok) entry.delivered = true;
+            else settleSlackConsent(entry, 'deny');
+          }).catch(e => {
+            failNote('channels.slack.consent.delivery', e);
+            settleSlackConsent(entry, 'deny');
+          });
+        }
+      });
+      return Promise.resolve(waiting).finally(() => {
+        if (entry && slackConsentPrompts.get(entry.token) === entry) slackConsentPrompts.delete(entry.token);
+      });
+    }
     // Telegram truncates long inline-button labels on narrow phones, so the FULL option text always stays in the
     // message body and the button carries a short, numbered echo of it (reference-harness lesson). 30 chars fits
     // comfortably on a small screen; the leading "N." ties every button to its line in the body list.
@@ -887,6 +941,49 @@
     let closed = false;
     let slackSendsInProgress = 0;
     const locallyPausedOutbox = new Set();
+    const slackOwnerChats = new Map();
+    const slackUnverifiedOutbox = new Set();
+    function slackOwnerChatVerified(chatId) {
+      const msg = slackOwnerChats.get(String(chatId));
+      if (!msg) return false;
+      try { return isOwnerFor(msg) === true; }
+      catch (e) { failNote('channels.slack.owner', e); return false; }
+    }
+    async function requestCommanderApproval(request) {
+      if (closed || channel !== 'slack' || !slackConsentOk || !request || request.agentId !== 'agent'
+          || !request.runId || !request.signal || typeof request.signal.addEventListener !== 'function'
+          || !request.call || !request.tool || !slackAgentAllowed(request.agentId)) return 'deny';
+      const candidates = [];
+      try {
+        store.assertSlackChatMapSafe();
+        for (const chatId of slackOwnerChats.keys()) {
+          if (!slackOwnerChatVerified(chatId)) continue;
+          const record = store.getChatRecord(chatId);
+          if (record && record.channel === 'slack' && record.agentId === request.agentId && record.approvals === true) candidates.push(chatId);
+        }
+      } catch (e) {
+        failNote('channels.slack.approval.route', e);
+        return 'deny';
+      }
+      if (candidates.length !== 1) return 'deny';
+      const chatId = candidates[0];
+      const decision = await askSlackConsent(chatId, request.agentId, request.runId, request.signal, request.call, request.tool, true);
+      if (decision !== 'once') return 'deny';
+      return {
+        decision: 'once',
+        isValid() {
+          if (closed || request.signal.aborted || !slackAgentAllowed(request.agentId) || !slackOwnerChatVerified(chatId)) return false;
+          try {
+            store.assertSlackChatMapSafe();
+            const record = store.getChatRecord(chatId);
+            return !!(record && record.channel === 'slack' && record.agentId === request.agentId && record.approvals === true);
+          } catch (e) {
+            failNote('channels.slack.approval.revalidate', e);
+            return false;
+          }
+        }
+      };
+    }
     function retryableOutbox(items) {
       return items.filter(it => !it.paused && !locallyPausedOutbox.has(it.id));
     }
@@ -919,6 +1016,8 @@
     }
     async function deliverSlack(chatId, text, runId, reason, agentId, sendOpts, seedId, operation) {
       if (closed) throw new Error('Slack delivery is unavailable after the channel is closed');
+      if (agentId && !slackAgentAllowed(agentId)) throw new Error('Slack reply blocked: agent clearance is not verified.');
+      if (agentId && !slackOwnerChatVerified(chatId)) throw new Error('Slack reply blocked: the recipient owner DM is not verified.');
       const parts = chunkTextParts(text, maxMessageLength);
       if (!parts.send.length) return { ok: true, messageId: '', text: '' };
       if (seedId) throw new Error('Slack streamed replies cannot be journaled safely');
@@ -952,6 +1051,9 @@
     async function sendDirect(chatId, text, options) {
       if (closed) return { ok: false, error: 'Slack channel is disconnected' };
       const opts = options || {}, key = opts.idempotencyKey;
+      if (!authorizeSlackDirect || authorizeSlackDirect(chatId, opts) !== true) {
+        return { ok: false, error: 'Slack direct delivery requires verified sender and recipient identities.' };
+      }
       if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)
           || typeof o.directHash !== 'function' || typeof store.findSlackDirect !== 'function'
           || typeof store.finishSlackDirect !== 'function')
@@ -972,6 +1074,28 @@
     }
 
     async function flushSlackItem(it, initial) {
+      if (it.reason === 'direct' && (!authorizeSlackDirect || authorizeSlackDirect(it.chatId, {}) !== true)) {
+        locallyPausedOutbox.add(it.id);
+        failNote('channels.slack.clearance.outbox', new Error('Slack direct delivery retained until sender and recipient are verified.'));
+        return { ok: false };
+      }
+      if (!initial && !it.agentId && it.reason !== 'direct'
+          && (!authorizeSlackDirect || authorizeSlackDirect(it.chatId, {}) !== true)) {
+        locallyPausedOutbox.add(it.id);
+        failNote('channels.slack.clearance.outbox', new Error('Slack reply retained because its sender is not verified.'));
+        return { ok: false };
+      }
+      if (it.agentId && !slackAgentAllowed(it.agentId)) {
+        locallyPausedOutbox.add(it.id);
+        failNote('channels.slack.clearance.outbox', new Error('Slack reply retained because agent clearance is not verified.'));
+        return { ok: false };
+      }
+      if (it.agentId && !slackOwnerChatVerified(it.chatId)) {
+        locallyPausedOutbox.add(it.id);
+        slackUnverifiedOutbox.add(it.id);
+        failNote('channels.slack.owner.outbox', new Error('Slack reply retained until the owner DM is verified.'));
+        return { ok: false };
+      }
       const parts = chunkTextParts(it.text, maxMessageLength);
       if (typeof store.pauseOutbox !== 'function' || typeof store.resumeOutbox !== 'function') {
         locallyPausedOutbox.add(it.id);
@@ -988,6 +1112,17 @@
       let messageId = '';
       for (let ci = 0; ci < parts.send.length; ci++) {
         if (closed) return { ok: false };
+        if (it.agentId && !slackAgentAllowed(it.agentId)) {
+          locallyPausedOutbox.add(it.id);
+          failNote('channels.slack.clearance.outbox', new Error('Slack reply retained because agent clearance changed.'));
+          return { ok: false };
+        }
+        if (it.agentId && !slackOwnerChatVerified(it.chatId)) {
+          locallyPausedOutbox.add(it.id);
+          slackUnverifiedOutbox.add(it.id);
+          failNote('channels.slack.owner.outbox', new Error('Slack reply retained because the owner DM is not verified.'));
+          return { ok: false };
+        }
         const remainder = parts.raw.slice(ci).join('');
         try { store.assertSlackOutboxSafe(); store.pauseOutbox(it.id, remainder, parts.send[ci], parts.raw.slice(ci + 1).join('')); }
         catch (e) { locallyPausedOutbox.add(it.id); failNote('channels.hub.outbox.pause', e); return { ok: false }; }
@@ -1120,6 +1255,9 @@
 
     function close() {
       closed = true;
+      for (const entry of slackConsentPrompts.values()) {
+        try { settleSlackConsent(entry, 'deny'); } catch (e) { failNote('channels.slack.consent.close', e); }
+      }
       if (outboxTimer) { try { clearTimer(outboxTimer); } catch (_) {} outboxTimer = null; }
     }
 
@@ -1142,7 +1280,7 @@
     // chatType (optional, additive) — only /mention needs it, to say honestly that the setting is group-only
     // rather than storing a value that can never apply in a DM. `ownerTrusted` is host-minted at ingress and is
     // forwarded to the shared slash registry so its /tools answer matches this owner DM's actual run authority.
-    async function handleCommand(chatId, parsed, boundAgentId, sec, boundRec, chatType, ownerTrusted) {
+    async function handleCommand(chatId, parsed, boundAgentId, sec, boundRec, chatType, ownerTrusted, senderIsOwner) {
       const cmd = parsed.cmd, arg = parsed.arg;
       // rosterFn is an INJECTED callback (Discord/other wire-ups pass it straight through); a throwing roster must
       // degrade to a logged error + polite reply, never an unhandled rejection that swallows the whole inbound.
@@ -1255,10 +1393,12 @@
       // and asks you here — which also means an UNANSWERED prompt holds that run until the host's fail-closed
       // consent timeout denies it. Both halves of that trade are stated to the user, never just the upside.
       if (cmd === 'approvals') {
-        const canPrompt = buttonsOk && !!askConsent && !!resolveConsent;
+        const available = channel === 'slack' ? slackConsentOk && chatType === 'dm' && senderIsOwner : canPrompt;
         const on = !!(boundRec && boundRec.approvals);
         if (!arg) {
-          await deliver(chatId, canPrompt
+          await deliver(chatId, available && channel === 'slack'
+            ? ('Slack permission requests are ' + (on ? 'ON' : 'OFF') + ' for this owner DM. Send approvals on or approvals off.')
+            : available
             ? ('Approve/deny buttons are ' + (on ? 'ON' : 'OFF') + ' for this chat.\n'
                + (on ? 'When I need permission to write a file or run a tool, I\'ll ask you here with buttons.\nSend /approvals off to go back to silently skipping those actions.'
                      : 'Right now I silently skip any action that needs permission and carry on.\nSend /approvals on to be asked here instead.'))
@@ -1267,12 +1407,22 @@
         }
         const want = /^(on|yes|enable|enabled|true|1)$/i.test(arg) ? true : (/^(off|no|disable|disabled|false|0)$/i.test(arg) ? false : null);
         if (want === null) { await deliver(chatId, 'Usage: /approvals on  ·  /approvals off', '', 'command'); return; }
-        if (want && !canPrompt) { await deliver(chatId, '⚠ Approve/deny buttons are not available on this channel — leaving them off.', '', 'command'); return; }
+        if (want && !available) { await deliver(chatId, '⚠ Permission requests are not available in this chat — leaving them off.', '', 'command'); return; }
         // truthful telemetry: only claim the setting changed once the durable write actually returned.
         let saved = false;
         try { if (typeof store.saveChatRecord === 'function') { store.saveChatRecord(chatId, { approvals: want }); saved = true; } } catch (_) { saved = false; }
         if (!saved) { await deliver(chatId, '⚠ Could not save that — approve/deny buttons are still ' + (on ? 'ON' : 'OFF') + ' for this chat.', '', 'command'); return; }
-        await deliver(chatId, want
+        if (channel === 'slack' && !want) {
+          for (const entry of slackConsentPrompts.values()) {
+            if (entry.chatId === String(chatId)) {
+              try { settleSlackConsent(entry, 'deny'); } catch (e) { failNote('channels.slack.consent.disable', e); }
+            }
+          }
+        }
+        await deliver(chatId, channel === 'slack'
+          ? (want ? 'Slack permission requests are ON. Only the paired owner can approve one action at a time; unanswered requests are denied.'
+                  : 'Slack permission requests are OFF. Actions requiring permission are denied.')
+          : want
           ? 'Approve/deny buttons are ON. I\'ll ask here before any action that needs permission — if you don\'t answer, that action is denied and the run moves on.'
           : 'Approve/deny buttons are OFF. I\'ll silently skip actions that need permission and carry on.', '', 'command');
         return;
@@ -1354,6 +1504,10 @@
         if (!m) { await deliver(chatId, 'No agent matches "' + arg + '". Available:\n' + roster.map(a => '  ' + (a.name || a.agentId)).join('\n'), '', 'command'); return; }
         if (m.ambiguous) { await deliver(chatId, '"' + arg + '" matches several agents — be more specific:\n' + m.ambiguous.map(a => '  ' + (a.name || a.agentId)).join('\n'), '', 'command'); return; }
         const target = m.agent;
+        if (!slackAgentAllowed(target.agentId)) {
+          await deliver(chatId, 'Slack cannot bind this agent: its clearance is not verified for Slack.', '', 'command');
+          return;
+        }
         // Persist the rebind. Only confirm the switch if the write actually succeeded (truthful telemetry).
         let saved = false;
         try { if (typeof store.saveChatRecord === 'function') { store.saveChatRecord(chatId, { agentId: String(target.agentId), channel: channel }); saved = true; } } catch (_) { saved = false; }
@@ -1496,9 +1650,10 @@
       const id = inboxId(msg);
       if (channel === 'slack' && (!id || typeof store.pushInbox !== 'function'
         || typeof store.removeInbox !== 'function' || typeof store.loadInbox !== 'function'
-        || typeof store.completeSlackInbox !== 'function' || typeof store.assertSlackInboxSafe !== 'function'))
+        || typeof store.completeSlackInbox !== 'function' || typeof store.assertSlackInboxSafe !== 'function'
+        || typeof store.assertSlackChatMapSafe !== 'function'))
         throw new Error('Slack intake requires a message id and durable inbox');
-      if (channel === 'slack') store.assertSlackInboxSafe();
+      if (channel === 'slack') { store.assertSlackInboxSafe(); store.assertSlackChatMapSafe(); }
       // Older/test stores retain the original behavior. Production's store claim is synchronous and durable,
       // so returning from this function is the exact point the adapter may safely advance Telegram's offset.
       if (!id || typeof store.pushInbox !== 'function' || typeof store.removeInbox !== 'function') return routeInbound(msg, intake);
@@ -1673,7 +1828,13 @@
       // The chat's own persisted binding (set by /talk) — the user's explicit choice of which roster agent this
       // chat talks to. Read it once here so both command handling (below) and run resolution can honor it.
       let boundRec = null;
-      try { if (bindChats && typeof store.getChatRecord === 'function') boundRec = store.getChatRecord(chatId); } catch (_) {}
+      try {
+        if (channel === 'slack') store.assertSlackChatMapSafe();
+        if (bindChats && typeof store.getChatRecord === 'function') boundRec = store.getChatRecord(chatId);
+      }
+      catch (e) {
+        if (channel === 'slack') { failNote('channels.slack.chat.read', e); throw new Error('Slack chat binding could not be read.'); }
+      }
       const boundAgentId = (boundRec && boundRec.agentId && AID_RE.test(String(boundRec.agentId))) ? String(boundRec.agentId) : null;
       let ownerTrusted = false;
       try { ownerTrusted = ownerTrustedFor(msg) === true; } catch (_) { ownerTrusted = false; }
@@ -1682,6 +1843,45 @@
       let senderIsOwner = false;
       try { senderIsOwner = isOwnerFor(msg) === true; } catch (_) { senderIsOwner = false; }
       const channelSenderOwner = ownerSurface || ownerTrusted || (senderIsOwner && String(msg.chatType || '') === 'dm');
+      if (channel === 'slack' && (!senderIsOwner || String(msg.chatType || '') !== 'dm')) {
+        failNote('channels.slack.owner', new Error('Slack message refused outside the verified owner DM.'));
+        return;
+      }
+      if (channel === 'slack' && senderIsOwner && String(msg.chatType || '') === 'dm') {
+        slackOwnerChats.delete(chatId);
+        slackOwnerChats.set(chatId, { chatId, chatType: 'dm', userId: msg.userId });
+        while (slackOwnerChats.size > MAX_ROUTES) slackOwnerChats.delete(slackOwnerChats.keys().next().value);
+        for (const id of slackUnverifiedOutbox) locallyPausedOutbox.delete(id);
+        slackUnverifiedOutbox.clear();
+        kickOutbox();
+      }
+      if (slackConsentOk && /^permission(?:\s|$)/i.test(String(msg.text || '').trim())) {
+        const decision = /^permission\s+(allow|deny)\s+([A-Za-z0-9_-]{1,64})\s*$/i.exec(String(msg.text || '').trim());
+        if (decision && !carriesThirdPartyText(msg)) {
+          const entry = slackConsentPrompts.get(decision[2]);
+          const authorized = senderIsOwner && String(msg.chatType || '') === 'dm'
+            && entry && entry.chatId === chatId && entry.delivered;
+          let settled = false;
+          if (authorized) {
+            try {
+              if (entry.requireBoundAgent) store.assertSlackChatMapSafe();
+              const record = entry.requireBoundAgent ? store.getChatRecord(chatId) : null;
+              const bound = !entry.requireBoundAgent || !!(record && record.channel === 'slack'
+                && record.agentId === entry.agentId && record.approvals === true);
+              const allowed = bound && slackAgentAllowed(entry.agentId);
+              settled = settleSlackConsent(entry, allowed && decision[1].toLowerCase() === 'allow' ? 'once' : 'deny') && allowed;
+            }
+            catch (e) {
+              failNote('channels.slack.consent.resolve', e);
+              settleSlackConsent(entry, 'deny');
+            }
+          }
+          await deliver(chatId, settled ? 'Permission decision recorded for this request.' : 'Permission request is unavailable or expired.', '', 'command');
+          return;
+        }
+        await deliver(chatId, 'Permission request is unavailable or expired.', '', 'command');
+        return;
+      }
 
       /* OBSERVE-ONLY: heard, filed, never answered. The mention gate stopped the bot replying to a room it was
          not addressed in, and in doing so gave it amnesia — asked later to "summarise that", it had never seen
@@ -1696,13 +1896,16 @@
       // channel that can actually render and resolve a keyboard — a chat that opted in but is now running over a
       // transport without buttons must fall back to the safe autonomous floor, never stall on a prompt that
       // physically cannot be answered.
-      const wantApprovals = !!(boundRec && boundRec.approvals) && buttonsOk && !!askConsent && !!resolveConsent;
+      const wantApprovals = !!(boundRec && boundRec.approvals) && (channel === 'slack'
+        ? slackConsentOk && senderIsOwner && String(msg.chatType || '') === 'dm' : canPrompt);
 
       // Control commands are intercepted BEFORE any run starts — they must never spawn an LLM run. Replies go out
       // through the SAME deliver() path so chunking/limits apply. Channel-agnostic: this lives in the hub, so
       // Telegram/Discord/any future adapter get identical behavior.
       // A FORWARDED "/away on" is a third party's words, not the Commander's command — never parse it as one.
-      const parsed = carriesThirdPartyText(msg) ? null : parseCommand(msg.text);
+      const slackApprovals = channel === 'slack' && /^approvals(?:\s+(on|off))?\s*$/i.exec(String(msg.text || '').trim());
+      const parsed = carriesThirdPartyText(msg) ? null
+        : slackApprovals ? { cmd: 'approvals', arg: (slackApprovals[1] || '').toLowerCase() } : parseCommand(msg.text);
       if (parsed) {
         // OWNER GATE: a non-owner may talk to the agent, never reconfigure the station. Refused for free, before
         // any handler, write or slash-registry call — and said plainly, so the member knows it is a policy.
@@ -1710,7 +1913,7 @@
           await deliver(chatId, ownerOnlyReply('/' + parsed.cmd), '', 'command');
           return;
         }
-        await handleCommand(chatId, parsed, boundAgentId, sec, boundRec, msg.chatType, ownerTrusted);
+        await handleCommand(chatId, parsed, boundAgentId, sec, boundRec, msg.chatType, ownerTrusted, senderIsOwner);
         return;
       }
 
@@ -1760,13 +1963,17 @@
       /* resolveAgent may answer a bare agentId (every pre-dock seam) or { agentId, dockId } (router.resolveDock —
          multi-bay agents, 2026-09-22): the DOCK the floor routed the work to is the one whose brief, room and line
          the run gets. A binding/fallback resolution carries no dock and the seams read the agent's entry dock. */
-      const routedRaw = resolveAgent ? resolveAgent({ tag, chatId, text: msg.text, boundAgentId }) : null;
+      const routedRaw = channel !== 'slack' && resolveAgent ? resolveAgent({ tag, chatId, text: msg.text, boundAgentId }) : null;
       const routed = (routedRaw && typeof routedRaw === 'object') ? routedRaw.agentId : routedRaw;
       const routedDock = (routedRaw && typeof routedRaw === 'object' && routedRaw.dockId != null && AID_RE.test(String(routedRaw.dockId))) ? String(routedRaw.dockId) : null;
       const agentId = (routed && AID_RE.test(String(routed))) ? String(routed)
         : boundAgentId
         ? boundAgentId
         : (sec.agentId && AID_RE.test(String(sec.agentId))) ? String(sec.agentId) : agentIdFor(chatId);
+      if (channel === 'slack' && (!senderIsOwner || String(msg.chatType || '') !== 'dm' || !slackAgentAllowed(agentId))) {
+        await deliver(chatId, 'Slack cannot route this message: the owner DM or agent clearance is not verified.', '', 'error');
+        return;
+      }
       const canonicalStreamId = resolvedStreamId(chatId);
       // the dock this run is AT: only when the floor's own resolution picked this agent (never inferred)
       const dockId = (routedDock && routed && String(routed) === agentId) ? routedDock : null;
@@ -1808,7 +2015,7 @@
          the compiled plan stays the only authority; absent -> null -> every dock terminal, which is the
          safe direction. It rides `resolvedInfo` (so the host stamps the crate with it) and the chain seed
          below (so the gate can read it). */
-      const lineId = lineOriginFor ? ((dockId ? lineOriginFor(agentId, dockId) : lineOriginFor(agentId)) || null) : null;
+      const lineId = channel !== 'slack' && lineOriginFor ? ((dockId ? lineOriginFor(agentId, dockId) : lineOriginFor(agentId)) || null) : null;
       const resolvedInfo = { chatId: chatId, agentId: agentId, text: msg.text, isTask: isTask, lineId: lineId };
       if (dockId) resolvedInfo.dockId = dockId;   // additive: the host lands the crate at THIS bay (multi-bay)
       if (onResolved) { try { onResolved(resolvedInfo); } catch (_) {} }
@@ -2002,6 +2209,7 @@
         // only renders the keyboard and routes the tap back. Built per ATTEMPT so it closes over this attempt's
         // runId + AbortController; a superseded attempt's prompts die with its signal.
         const consentPrompt = wantApprovals ? function (call, tool) {
+          if (channel === 'slack') return askSlackConsent(chatId, agentId, runId, ac.signal, call, tool);
           return askConsent({
             agentId: agentId, runId: runId, signal: ac.signal, call: call, tool: tool,
             onPrompt: function (promptId, fields) { sendConsentPrompt(chatId, runId, promptId, fields); }
@@ -2071,7 +2279,7 @@
          the inflight try: myRec stays registered for the whole line, so E-STOP (halt.js reads this record) and
          a superseding message reach the downstream stages too — a chain that outlived its own abort handle
          would be an unstoppable spend. The reply that finally leaves is the LAST stage's. */
-      if (chain && !state.errMsg && !myRec.superseded && String(state.buf || '').trim()) {
+      if (channel !== 'slack' && chain && !state.errMsg && !myRec.superseded && String(state.buf || '').trim()) {
         const line = await chain.advance({
           agentId: agentId, dockId: dockId || undefined, text: state.buf, originalText: msg.text,
           // the entry run's reconciled spend: the chain's $ ceiling covers the whole line, stage one included
@@ -2082,6 +2290,7 @@
           lineId: lineId,
           signal: myRec.abort ? myRec.abort.signal : null,
           runAgent: async function (h) {
+            if (!slackAgentAllowed(h.agentId)) return { text: '', usd: 0, error: 'Slack cannot route to an agent without verified clearance.' };
             // a hop is a plain autonomous run of ANOTHER agent: its OWN composed persona (never this channel's
             // configured system prompt — that belongs to the agent the connection names), its OWN bay station,
             // its OWN durable transcript. No consent keyboard: a downstream stage is machine-to-machine.
@@ -2353,7 +2562,7 @@
     }
 
     return {
-      onInbound, onCallback, onStatus, onMembership, close, sendDirect,
+      onInbound, onCallback, onStatus, onMembership, close, sendDirect, requestCommanderApproval,
       quiescent: () => closed && !flushing && slackSendsInProgress === 0 && activeInbox.size === 0,
       _internals: { agentIdFor, chunkText, endNote, deliver, inflight, handleCommand, currentBoundAgent, isSupersedeRaceRefusal, flushOutbox, scheduleOutboxRetry, recoverInbox, activeInbox, inboxId, OUTBOX_ESCALATE_TRIES, TASK_SUFFIX, DEFAULT_PERSONA, keyboardFor, btnLabel, sendConsentPrompt, buttonsOk, replyPreamble, MAX_REPLY_MEDIA, noteRoute, routeOpts, routes, MAX_ROUTES, editIsCurrent, startAck, ACK_EMOJI, observeTurn, startStream, streamOk, notModified }
     };

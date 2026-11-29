@@ -72,6 +72,65 @@ const { makeStationBridge } = require('../sidecar/station-bridge.js');
     assert.equal(bridge.inFlight(), 0);
   }
 
+  {
+    const sent = [];
+    const bridge = makeStationBridge({ emit: (name, payload) => sent.push(payload), newId: () => 'protected',
+      newClaimToken: () => 'secret' });
+    const p = bridge.request('station.remove_approved_task', { task: 'card', action: 'remove' }, { claim: () => true });
+    assert.deepEqual(sent[0].args, {}, 'protected arguments are released only to the successful claimant');
+    assert.equal(bridge.ack('protected', { ok: true }), false, 'an unclaimed command cannot be acknowledged');
+    assert.deepEqual(bridge.claim('protected'), { verb: 'station.remove_approved_task', args: { task: 'card', action: 'remove' }, claimToken: 'secret' });
+    assert.equal(bridge.claim('protected'), null, 'a command can be claimed only once');
+    assert.equal(bridge.ack('protected', { ok: false, error: 'lost claim' }), false, 'a losing page cannot acknowledge the winning claim');
+    assert.equal(bridge.ack('protected', { ok: true, claimToken: 'secret' }), true);
+    assert.equal((await p).ok, true);
+  }
+  {
+    const signal = new AbortController();
+    const bridge = makeStationBridge({ newId: () => 'cancelled' });
+    const p = bridge.request('station.remove_approved_task', {}, { claim: () => true, signal: signal.signal });
+    signal.abort();
+    assert.equal((await p).ok, false);
+    assert.equal(bridge.claim('cancelled'), null, 'cancellation before claim prevents execution');
+  }
+  {
+    let active = true;
+    const bridge = makeStationBridge({ newId: () => 'revoked' });
+    const p = bridge.request('station.remove_approved_task', {}, { claim: () => active });
+    active = false;
+    assert.equal(bridge.claim('revoked'), null);
+    assert.match((await p).error, /authorization was revoked/);
+  }
+  {
+    let fire;
+    const bridge = makeStationBridge({ newId: () => 'late', setTimeout: fn => { fire = fn; return 't'; }, clearTimeout: () => {} });
+    const p = bridge.request('station.remove_approved_task', {}, { claim: () => true });
+    fire();
+    assert.equal((await p).ok, false);
+    assert.equal(bridge.claim('late'), null, 'a timed-out command cannot be claimed');
+  }
+  {
+    let fire;
+    const bridge = makeStationBridge({ newId: () => 'unknown', setTimeout: fn => { fire = fn; return 't'; }, clearTimeout: () => {} });
+    const p = bridge.request('station.remove_approved_task', {}, { claim: () => true });
+    assert.ok(bridge.claim('unknown'));
+    fire();
+    assert.match((await p).error, /outcome is unknown/);
+  }
+  {
+    let fire;
+    const signal = new AbortController();
+    const bridge = makeStationBridge({ newId: () => 'cancel-after-claim', newClaimToken: () => 'secret',
+      setTimeout: fn => { fire = fn; return 't'; }, clearTimeout: () => {} });
+    const p = bridge.request('station.remove_approved_task', {}, { claim: () => true, signal: signal.signal });
+    assert.ok(bridge.claim('cancel-after-claim'));
+    signal.abort();
+    assert.equal(bridge.inFlight(), 1, 'cancellation after claim cannot assert that execution was prevented');
+    fire();
+    assert.match((await p).error, /outcome is unknown/);
+    assert.equal(bridge.ack('cancel-after-claim', { ok: true, claimToken: 'secret' }), false);
+  }
+
   console.log('station-bridge.test.js: ok');
 })().catch(error => {
   console.error(error);

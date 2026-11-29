@@ -384,7 +384,7 @@ const App = (() => {
   }
   function approvalClause(a) {
     const full = a && a.approvalMode === 'full';
-    if (full) return '\n\nAUTHORITY — FULL POWER: the Commander explicitly authorized the whole local computer. Do not pause for approval and do not claim a StarNet policy restriction: use every available tool, arbitrary host commands, host files, visible apps, and screen/input control needed to complete the request. This authority is general, not task-specific. Report only real prerequisites outside StarNet\'s control (for example a missing login, unavailable hardware, an OS elevation prompt, or a disconnected service), and keep trying viable routes before declaring one.';
+    if (full) return '\n\nAUTHORITY — FULL POWER: the Commander explicitly authorized the whole local computer without approval prompts. This authority is general, not task-specific, but does not override finance, security, or other enforced policies. Use available tools within those controls and report actual restrictions or missing prerequisites; never claim an operation succeeded when it was refused.';
     return '\n\nAPPROVAL — ASK FIRST: actions that write files, run commands, or reach the network need the Commander\'s approval — but you NEVER ask for it in a chat message. The approval system cannot see chat text; typed replies like "I approve" grant nothing. Instead, just make the tool call: the harness pauses it and shows the Commander a real approval prompt with Approve/Deny buttons, and the decision comes back to you automatically. Reasoning over what you already have needs no approval.';
   }
   // an always-appended SYSTEM truth: what the agent ACTUALLY runs on. Mirrors approvalClause — derived fresh each
@@ -654,11 +654,11 @@ const App = (() => {
   // sidecar roster key, the workstream binding) never changes, so a rename cannot break any lookup. We recompose
   // the system prompt (the default identity embeds the name), retarget the live COMMS labels when this is the
   // focused agent, relabel the floor body, then pushRoster + persist. Normalized to the shape summon mints
-  // (single-spaced, UPPER, ≤18 chars, non-empty) so a renamed agent is indistinguishable from a freshly-summoned one.
+  // (single-spaced, UPPER, ≤32 chars, non-empty); longer role titles can be assigned after recruitment.
   function setAgentName(agentId, name) {
     const a = agents.get(String(agentId || '')) || (agent && agent.id === agentId ? agent : null);
     if (!a) return false;
-    const nm = String(name || '').replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 18);
+    const nm = String(name || '').replace(/\s+/g, ' ').trim().toUpperCase().slice(0, 32);
     if (!nm) return false;
     const oldName = a.name;
     a.name = nm;
@@ -1043,10 +1043,33 @@ const App = (() => {
              skills: Array.isArray(a.skills) ? a.skills.slice() : [],   // Class Loadouts S1: per-agent skill package persists
              stats: a.stats || null, createdAt: a.createdAt };
   }
+  function migrateSecurityOfficerTitle(a, titleTaken) {
+    if (!a) return;
+    const isLegacyOfficer = String(a.name || '').trim().toUpperCase() === 'TACTICAL OFFICER';
+    if (titleTaken) {
+      if (isLegacyOfficer) console.warn('[roster] Cannot rename Tactical Officer: Chief Security Officer already exists.');
+      return;
+    }
+    const rename = text => typeof text === 'string' ? text.replace(/\btactical officer\b/gi, match =>
+      match === match.toUpperCase() ? 'CHIEF SECURITY OFFICER'
+        : match[0] === match[0].toUpperCase() ? 'Chief Security Officer' : 'chief security officer') : text;
+    if (isLegacyOfficer) a.name = 'CHIEF SECURITY OFFICER';
+    a.purpose = rename(a.purpose);
+    if (a.docs && typeof a.docs === 'object') {
+      a.docs = Object.assign({}, a.docs);
+      for (const key of ['identity', 'purpose', 'directive', 'directiveDraft', 'manual', 'context']) {
+        if (typeof a.docs[key] === 'string') a.docs[key] = rename(a.docs[key]);
+      }
+    }
+  }
   // restore summoned crew from a save (older saves have no `agents[]` → just the hero, exactly as before).
   // DATA only — world bodies are spawned in enterGame once World.init has run.
   function rehydrateRoster(savedAgents) {
     if (!Array.isArray(savedAgents)) return;
+    const legacySecurityCount = savedAgents.filter(s => s && String(s.name || '').trim().toUpperCase() === 'TACTICAL OFFICER').length;
+    const securityTitleTaken = savedAgents.some(s => s && String(s.name || '').trim().toUpperCase() === 'CHIEF SECURITY OFFICER')
+      || legacySecurityCount > 1;
+    if (legacySecurityCount) migrateSecurityOfficerTitle(agent, securityTitleTaken);
     for (const s of savedAgents) {
       if (!s || !s.id || s.id === 'agent' || agents.has(s.id)) continue;   // hero already registered; skip dups (so the 'specialist' default below is always correct here — the orchestrator never routes through this path)
       // An empty model is the durable "Follow station default" choice, not a missing pin
@@ -1062,6 +1085,7 @@ const App = (() => {
                   approvalMode: s.approvalMode || 'ask', executionProfile: executionProfileOf(s), workshop: !!s.workshop, purpose: s.purpose || null, specialtyId: s.specialtyId || null,
                   skills: Array.isArray(s.skills) ? s.skills.slice() : [],   // Class Loadouts S1: restore the per-agent skill package
                   docs: s.docs, stats: (s.stats && typeof s.stats === 'object') ? s.stats : null, createdAt: s.createdAt || Date.now() };
+      if (legacySecurityCount) migrateSecurityOfficerTitle(a, securityTitleTaken);
       migrateAgentDirective(a);
       agentDocs(a);
       a.systemPrompt = composeSystemPrompt(a);

@@ -8,14 +8,16 @@ const CODE = 'strict_finance_blocked';
 const READ_TOOLS = new Set([
   'tool.search', 'station.inspect', 'station.status', 'station.layout', 'station.map',
   'station.settings', 'session.list', 'session.peek', 'team.subagents', 'team.config',
-  'loop.list', 'notebook.read', 'fs.list',
+  'loop.list', 'notebook.read', 'fs.list', 'manual.read',
   'channel.targets',
   'treasury.status',
   'crew.directive',
 ]);
+const COMMANDER_LOCAL_TOOLS = new Set(['task.list', 'task.create', 'routine.list', 'session.create', 'session.focus']);
+const COMMANDER_TASK_EDITS = new Set(['move', 'rename', 'assign', 'archive', 'restore']);
 const LOCAL_QUEST_OPS = new Set(['read', 'start', 'progress', 'attest_complete', 'mint']);
 const LOCAL_POST_ROUTES = new Set([
-  '/api/run', '/api/cancel', '/api/run/steer', '/api/station/ack', '/api/session',
+  '/api/run', '/api/cancel', '/api/run/steer', '/api/station/ack', '/api/station/claim', '/api/session',
   '/api/consent', '/api/consent/ack', '/api/consent/answer', '/api/save', '/api/save/recovery-ack',
   '/api/roster', '/api/routing', '/api/routing/sample/stop', '/api/budget/caps', '/api/budget/settle',
   '/api/halt', '/api/halt/resume', '/api/activity', '/api/autonomy/posture',
@@ -99,8 +101,54 @@ function makeStrictFinance(opts) {
     if (!request || !config.localModels.includes(request.model)) deny('model is not an approved installed local model; remote/cloud models have no guaranteed charge bound.', 'provider', String(provider));
     allow('provider', provider + ':' + request.model);
   }
-  function assertTool(call, tool) {
+  function assertTool(call, tool, ctx) {
+    if (tool.provenance === 'host' && call.name === 'task.manage' && call.args && call.args.action === 'remove') {
+      if (!ctx || ctx.agentId !== 'agent') {
+        deny('only the Commander can request Q approval for a task removal.', 'tool', call.name);
+      }
+      if (issue) deny('policy storage is unavailable or invalid.', 'tool', call.name);
+      return {
+        requireSlackApproval: true,
+        confirm() {
+          if (issue) deny('policy storage is unavailable or invalid.', 'tool', call.name);
+          allow('tool', 'task.manage:remove');
+        }
+      };
+    }
+    if (tool.provenance === 'host' && call.name === 'task.manage'
+        && (!enabled() || (ctx && ctx.agentId === 'agent' && call.args && COMMANDER_TASK_EDITS.has(call.args.action)))) {
+      const action = call.args && call.args.action;
+      function recheck() {
+        if (issue) deny('policy storage is unavailable or invalid.', 'tool', 'task.manage');
+        if (!call.args || call.args.action !== action || (enabled() && (!ctx || ctx.agentId !== 'agent'))) {
+          deny('the task action or its authority changed before execution.', 'tool', 'task.manage');
+        }
+      }
+      recheck();
+      if (enabled()) allow('tool', 'task.manage:' + action);
+      return { recheck };
+    }
     if (!enabled()) return;
+    if (tool.provenance === 'host' && ctx && ctx.agentId === 'agent' && call.name === 'team.dispatch') {
+      const operation = JSON.stringify({ name: call.name, args: call.args });
+      function recheck() {
+        const args = call.args || {};
+        if (issue) deny('policy storage is unavailable or invalid.', 'tool', call.name);
+        if (JSON.stringify({ name: call.name, args: call.args }) !== operation || ctx.projectRoot || ctx.projectCwd || ctx.workdir
+            || args.background === true || !Array.isArray(args.workers) || args.workers.some(w => w && w.session)) {
+          deny('only unchanged foreground delegation without a project or target session has a verified local execution path.', 'tool', call.name);
+        }
+      }
+      recheck();
+      allow('tool', call.name);
+      return { recheck };
+    }
+    if (tool.provenance === 'host' && ctx && ctx.agentId === 'agent'
+        && COMMANDER_LOCAL_TOOLS.has(call.name)) {
+      if (issue) deny('policy storage is unavailable or invalid.', 'tool', call.name);
+      allow('tool', call.name);
+      return;
+    }
     if (tool.provenance === 'host' && call.name === 'channel.send') {
       let isSlack = false;
       try { isSlack = typeof opts.isSlackTarget === 'function' && opts.isSlackTarget(call.args && call.args.target); }
@@ -225,6 +273,7 @@ function makeStrictFinance(opts) {
     if (method === 'POST' && /^\/api\/routing\/steptest\/[A-Za-z0-9_-]{1,80}\/stop$/.test(url.pathname)) return null;
     if (method === 'POST' && /^\/api\/channels\/(?:telegram|discord|slack|matrix|signal)\/disconnect$/.test(url.pathname)) return null;
     if (method === 'POST' && /^\/api\/channels\/telegram\/bots\/\d+\/disconnect$/.test(url.pathname)) return null;
+    if (method === 'POST' && url.pathname === '/api/channels/handoff') return null;
     if (method === 'POST' && ['/api/channels/slack/connect', '/api/channels/slack/owner/pair'].includes(url.pathname)) {
       try { assertSlackAuthorized('route:' + url.pathname); }
       catch (error) { return error.message; }

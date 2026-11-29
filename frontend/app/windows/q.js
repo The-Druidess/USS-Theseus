@@ -43,6 +43,7 @@
     if (mail) globalThis.QTerminalView = { refresh: () => { if (body.isConnected) { selectedId = ''; buildQ(body, mode); } } };
     const Q = store();
     if (!Q) { body.innerHTML = '<p class="dim">Q terminal storage is unavailable.</p>'; return; }
+    let activeHierarchyBase = Q.hierarchy();
     const savedDrafts = Q.drafts();
     const rows = Q.messages().sort((a, b) => b.createdAt - a.createdAt);
     if (!rows.some(row => row.id === selectedId)) selectedId = rows[0] ? rows[0].id : '';
@@ -90,7 +91,7 @@
               '<button type="button" class="bb sm" data-q-action="add-command">ADD RESPONSE</button></div>' +
             '</section>'
           : '<header class="q-header"><div><span class="q-kicker">COMMANDER’S DIRECTIVES</span><h3>Q · DIRECTIVE EDITOR</h3></div></header>' +
-        '<p class="q-intro">Saving stores a draft and does not change active instructions. Automatic midnight handoff and activation are not available yet; drafts will remain pending. New titles use A-01 Title text. This interface is not authenticated or protected from agents or other local users with access to the underlying data.</p>' +
+        '<p class="q-intro">Saving a draft does not change active instructions. Automatic midnight handoff is not available; drafts remain pending. The active hierarchy can be changed separately below. New titles use A-01 Title text. This interface is not authenticated or protected from agents or other local users with access to the underlying data.</p>' +
         '<section class="q-settings"><h4>ADD A NEW DIRECTIVE</h4>' + titleControl(Q, 'new', null) +
           '<textarea class="q-textarea" data-q-editor maxlength="8000" placeholder="Write the new directive…"></textarea>' +
           '<button type="button" class="bb sm" data-q-action="save-draft" data-q-key="new">SAVE DIRECTIVE</button>' +
@@ -107,6 +108,10 @@
         '<section class="q-settings"><h4>' + esc((savedDrafts.hierarchy && savedDrafts.hierarchy.title) || Q.title('hierarchy') || 'BRIDGE CREW HIERARCHY ROSTER') + '</h4>' + titleControl(Q, 'hierarchy', savedDrafts.hierarchy) + '<p class="q-help">The active roster defines Bridge reporting order, not system permissions. Agents can request it with Q_HIERARCHY_REQUEST.</p>' +
           '<textarea id="q-hierarchy" class="q-textarea" data-q-editor maxlength="6000">' + esc(savedDrafts.hierarchy ? savedDrafts.hierarchy.text : Q.hierarchy()) + '</textarea>' +
           '<button type="button" class="bb sm" data-q-action="save-draft" data-q-key="hierarchy">SAVE DIRECTIVE</button><p class="q-help" data-q-draft-status>' + draftStatus(Q, savedDrafts.hierarchy) + '</p>' +
+        '</section>' +
+        '<section class="q-settings"><h4>ACTIVE BRIDGE CREW HIERARCHY</h4><p class="q-help">Only Q can apply this roster. This separate editor does not change the saved draft; clearance does not grant system permissions.</p>' +
+          '<textarea id="q-active-hierarchy" class="q-textarea" maxlength="6000">' + esc(activeHierarchyBase) + '</textarea>' +
+          '<button type="button" class="bb sm" data-q-action="save-hierarchy">APPLY ACTIVE HIERARCHY</button><p class="q-help" data-q-hierarchy-status></p>' +
         '</section>' +
         '<section class="q-settings"><h4>' + esc((savedDrafts.coordination && savedDrafts.coordination.title) || Q.title('coordination') || 'CREW COORDINATION & ESCALATION POLICY') + '</h4>' + titleControl(Q, 'coordination', savedDrafts.coordination) + '<p class="q-help">The active policy is returned to agents on Q_COORDINATION_REQUEST and does not grant tools, permissions, or approval.</p>' +
           '<textarea id="q-coordination-policy" class="q-textarea" data-q-editor maxlength="6000">' + esc(savedDrafts.coordination ? savedDrafts.coordination.text : Q.coordinationPolicy()) + '</textarea>' +
@@ -163,6 +168,38 @@
             input.value = ''; text.value = '';
           } else if (result.draft.title) section.querySelector('h4').textContent = result.draft.title;
           H.notify('Draft saved locally; automatic handoff is not available yet.', 'warn');
+        } else if (action === 'save-hierarchy') {
+          if (!event.isTrusted) throw new Error('Only Q can apply the active hierarchy.');
+          const section = button.closest('.q-settings');
+          const text = section.querySelector('#q-active-hierarchy').value.trim();
+          const status = section.querySelector('[data-q-hierarchy-status]');
+          if (Q.hierarchy() !== activeHierarchyBase) {
+            status.textContent = 'The active hierarchy changed since this editor opened. Reopen it before applying your changes.';
+            throw new Error(status.textContent);
+          }
+          button.disabled = true;
+          status.textContent = 'Applying active hierarchy…';
+          try {
+            const result = Q.setHierarchy(text, event);
+            activeHierarchyBase = Q.hierarchy();
+            if (!result.ok) throw new Error(result.error || 'Could not save the active hierarchy.');
+            if (typeof App === 'undefined' || !App.configSynced || typeof CloudSave === 'undefined' || !CloudSave.flushForUpdate) {
+              throw new Error('Hierarchy changed in this window, but durable and roster synchronization cannot be verified.');
+            }
+            const rosterOk = await App.configSynced();
+            const flush = await CloudSave.flushForUpdate();
+            const response = await fetch('/api/save', { cache: 'no-store' });
+            const saved = await response.json();
+            if (!rosterOk || !flush.ok || !response.ok || !saved.save || !saved.save.qTerminal ||
+                saved.save.qTerminal.hierarchy !== text || Q.hierarchy() !== text) {
+              throw new Error('Hierarchy changed in this window, but durable or roster synchronization could not be verified.');
+            }
+            status.textContent = 'Active hierarchy saved and applied to new agent runs. The hierarchy draft is unchanged.';
+            H.notify('Active hierarchy saved and applied.', 'gold');
+          } catch (error) {
+            status.textContent = error && error.message ? error.message : 'Active hierarchy could not be verified.';
+            throw error;
+          } finally { button.disabled = false; }
         } else if (action === 'activate-finance') {
           if (!event.isTrusted) throw new Error('Use the F-00 activation control.');
           const section = button.closest('.q-settings');

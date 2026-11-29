@@ -41,10 +41,10 @@
     }
 
     // one shape for every verb: bridge absent / page silent / page refused / page answered.
-    async function ask(verb, args) {
+    async function ask(verb, args, options) {
       if (!station) return { ok: false, error: 'this run has no station bridge — session actions need the live StarNet page' };
       let out;
-      try { out = await station.request(verb, args || {}); }
+      try { out = await station.request(verb, args || {}, options); }
       catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
       return out && out.ok ? { ok: true, result: out.result } : { ok: false, error: String((out && out.error) || 'the station did not answer') };
     }
@@ -179,10 +179,14 @@
           lane: { type: 'string', enum: ['todo', 'active', 'shipped'] }, title: { type: 'string' }, agentId: { type: 'string' }
         }
       },
-      run: async (args) => {
+      run: async (args, ctx) => {
         args = args || {};
         if (!String(args.task || '').trim()) return refuse('name which task to change');
-        const out = await ask('station.manage_task', args);
+        const protectedRemoval = ctx && ctx.slackApproved === true && args.action === 'remove';
+        if (protectedRemoval && typeof ctx.claimSlackApproval !== 'function') return refuse('approval cannot be checked at the station execution boundary');
+        const request = protectedRemoval ? Object.assign({}, args, { exactTaskId: true }) : args;
+        const out = await ask(protectedRemoval ? 'station.remove_approved_task' : 'station.manage_task', request,
+          protectedRemoval ? { claim: ctx.claimSlackApproval, signal: ctx.signal } : undefined);
         if (!out.ok) return refuse(out.error);
         const r = out.result || {};
         const done = { move: 'moved', rename: 'renamed', assign: 'assigned', archive: 'archived', restore: 'restored', remove: 'removed' }[args.action] || 'changed';

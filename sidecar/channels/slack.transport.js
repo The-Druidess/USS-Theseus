@@ -53,6 +53,13 @@
     let everOpened = false; // has apps.connections.open EVER succeeded (real transport proof)? — honest connect gate
 
     function closeSocket() { try { if (ws && typeof ws.close === 'function') ws.close(); } catch (_) {} ws = null; socketOpen = false; }
+    function checkPollAbort(signal) {
+      if (!signal || !signal.aborted) return;
+      closeSocket();
+      const error = new Error('Slack poll was aborted');
+      error.name = 'AbortError';
+      throw error;
+    }
 
     async function openGateway(signal) {
       if (ws || opening || stopped || fatalError || (signal && signal.aborted)) return;
@@ -115,10 +122,10 @@
       // drain the buffer the socket filled; open the socket lazily on the first poll (mirrors discord.transport).
       async getUpdates(args) {
         const signal = args && args.signal;
-        if (signal && signal.aborted) { stopped = true; closeSocket(); return []; }
+        checkPollAbort(signal);
         if (fatalError) throw fatalError;
         await openGateway(signal);
-        if (signal && signal.aborted) { stopped = true; closeSocket(); return []; }
+        checkPollAbort(signal);
         if (fatalError) throw fatalError;
         // Events the socket buffered before dropping still get delivered — never stranded behind a reconnect.
         if (buffer.length) return buffer.splice(0, buffer.length);
@@ -129,10 +136,10 @@
         // transient (non-fatal) error instead: the adapter reports down/connecting and backs off, and the next
         // poll's openGateway() keeps retrying until the socket is genuinely back.
         if (ws && !socketOpen) await sleep(parkMs);
-        if (signal && signal.aborted) { stopped = true; closeSocket(); return []; }
+        checkPollAbort(signal);
         if (!ws || !socketOpen) throw new Error(everOpened ? 'slack socket lost — reconnecting' : 'slack socket not open yet — retrying');
         if (!buffer.length) { await sleep(parkMs); }
-        if (signal && signal.aborted) { stopped = true; closeSocket(); return []; }
+        checkPollAbort(signal);
         return buffer.splice(0, buffer.length);
       },
 

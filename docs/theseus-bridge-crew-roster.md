@@ -10,7 +10,7 @@ this reference.
 | Captain | Q (aka me; human) | 0 |
 | Commander | Jean-Luc Picard | 1 |
 | First Officer | Data (as Sherlock) | 2 |
-| Chief Security Officer | Worf (Tactical Officer) | 2 |
+| Chief Security Officer | Worf | 2 |
 | Treasurer | Quark | 2 |
 | Chief Ops Officer | Kira Nyres | 3 |
 | Chief Comm Officer | Seven | 3 |
@@ -30,6 +30,10 @@ and not busy for up to 90 seconds of inactivity, then `AWAY`; Q is `OFFLINE`
 when the frontend is hidden or the browser reports offline. The eleven AI
 Bridge crew members resolve through character and role aliases. Unlisted
 station agents have no hierarchy level and remain below all listed roles.
+On resume, an unambiguous legacy Tactical Officer agent is renamed Chief
+Security Officer, including references in saved crew dossier instructions;
+the agent ID, model and other configuration remain unchanged. A conflicting
+saved name prevents the automatic rename and is reported in the console.
 Only Q (Level 0) may alter the hierarchy roster. The default
 The First Officer directive is supplied to that role and contains its own
 Bridge coordination guidance. Q separately maintains the editable crew

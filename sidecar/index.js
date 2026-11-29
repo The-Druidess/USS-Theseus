@@ -701,7 +701,7 @@ strictFinance = strictFinanceMod.makeStrictFinance({
   },
   onError: error => console.error('[strict-finance] FAIL CLOSED: ' + error.message)
 });
-require('./tools/registry.js').attachFinancialGuard((call, tool) => strictFinance.assertTool(call, tool));
+require('./tools/registry.js').attachFinancialGuard((call, tool, ctx) => strictFinance.assertTool(call, tool, ctx));
 const { makeFinanceDirectiveStore, financeDirectiveContext } = require('./finance-directive.js');
 const financeDirectiveStore = makeFinanceDirectiveStore({ fs, path, workspace: WORKSPACES, now: () => Date.now() });
 
@@ -2802,6 +2802,18 @@ function engineCredentialError(provider, what) {
 // notebook: a sibling of the fs jail. Holds NO secret (the key/tokens live elsewhere). The frontend keeps
 // localStorage as a fast cache and writes through here on every persist; on boot it pulls the newer of the two.
 const saveStore = makeSaveStore({ fs, pathMod: path, root: WORKSPACES, clock: { now: () => Date.now() } });
+function slackAgentAuthority(agentId) {
+  try {
+    const saved = saveStore.loadState('agent');
+    if (saved.status !== 'ok' && saved.status !== 'recovered') {
+      return { ok: false, error: 'Slack clearance cannot be verified from the station save.' };
+    }
+    return require('./channels/slack-clearance.js').authorizeSlackAgent(saved.doc, agentRoster, agentId);
+  } catch (e) {
+    failNote('channels.slack.clearance', e);
+    return { ok: false, error: 'Slack clearance could not be verified.' };
+  }
+}
 
 /* ---- Cortex M-mem.5b: post-run reflection -> Keep/Edit/Discard turn-in ----
    After a substantive browser run COMPLETES, one cheap aux-model call (the same seam summarize() uses)
@@ -3827,6 +3839,15 @@ function channelAskConsent(o) {
     scope: (o.tool && o.tool.scope) || 'write',
     argsSummary: consentSummary(o.call)
   };
+  if (o.fullDetails) {
+    try {
+      const args = (o.call && o.call.args) || {};
+      const original = JSON.stringify(args, null, 2);
+      const safe = JSON.stringify(redact(args), null, 2);
+      fields.argsFull = o.requireExactDetails && safe !== original ? null : safe;
+    }
+    catch (e) { failNote('channels.consent.details', e); fields.argsFull = null; }
+  }
   let untrack = null;
   return makeConsentWait({
     pending: pend, signal: o.signal, timeoutMs: CONSENT_TIMEOUT_MS, extendMs: CONSENT_ACK_EXTEND_MS,
@@ -3835,7 +3856,9 @@ function channelAskConsent(o) {
     // already armed, so a throw from the renderer must never escape into the waiter (it would leave the run
     // paused with no timer owner) — hence the guard.
     emitPrompt: (promptId) => {
-      try { untrack = remoteApprovals.add(Object.assign({ runId, promptId, agentId: o.agentId, surface: o.surface === 'remote' ? 'remote' : 'channel', finish: pend.get(promptId) }, fields)); } catch (e) { failNote('remote.index.trackChannelPrompt', e); }
+      if (!o.fullDetails) {
+        try { untrack = remoteApprovals.add(Object.assign({ runId, promptId, agentId: o.agentId, surface: o.surface === 'remote' ? 'remote' : 'channel', finish: pend.get(promptId) }, fields)); } catch (e) { failNote('remote.index.trackChannelPrompt', e); }
+      }
       try { if (typeof o.onPrompt === 'function') o.onPrompt(promptId, fields); } catch (e) { failNote('channels.consent.onPrompt', e); }
     }
   }).ask().then((decision) => {
@@ -5108,7 +5131,7 @@ const overseer = require('./overseer.js').makeOverseer({ fs, path, writeDurable:
 // Data operations work without a renderer. Focus and other visual actions still
 // require a page acknowledgement. Legacy session IDs are read from the save store.
 function overseerStation(parentStreamId, parentRunId) {
-  return { request: async (verb, args) => {
+  return { request: async (verb, args, options) => {
     try {
       if (verb === 'station.sessions') {
         const sessions = overseer.threads().map(w => ({ id: w.id, title: w.title, agentId: w.agentId,
@@ -5129,7 +5152,7 @@ function overseerStation(parentStreamId, parentRunId) {
         return { ok: true, result: { id: w.id, title: w.title, turns: turns.length ? turns : fallback,
           busy: subagents.list().some(r => r.streamId === w.id && r.status === 'running') } };
       }
-      return stationBridge.request(verb, args);
+      return stationBridge.request(verb, args, options);
     } catch (e) { return { ok: false, error: e.message }; }
   } };
 }
@@ -10102,9 +10125,9 @@ function startDiscord(token, key, model, agentCfg) {
       },
       persona: DISCORD_PERSONA, classify: Classify.isTaskDirective, redact: redact, emit: chanEmit,
       newId: () => crypto.randomUUID(), now: () => Date.now(),
-      resolveAgent: (ctx) => router.resolveDock(ctx),   // { agentId, dockId }: the hub runs AT the dock the floor routed to (multi-bay)
+      resolveAgent: (ctx) => router.resolveDock(ctx),
       chain: chainRunner,
-      lineOriginFor: (agentId, dockId) => router.lineOriginFor(agentId, dockId),   // work belongs to a line: which line does work ARRIVING at this dock belong to? (null = a direct order)
+      lineOriginFor: (agentId, dockId) => router.lineOriginFor(agentId, dockId),
       getTag: (text) => (Classify.getTag ? Classify.getTag(text) : undefined),
       resolveStation: (agentId, dockId) => router.stationFor(agentId, dockId),
       stageBriefFor: (agentId, dockId) => router.stageBrief(agentId, dockId),   // the dock's standing brief rides the run's context (prompt text only)
@@ -10341,6 +10364,10 @@ const slackHalt = require('./channels/slack-halt.js').makeSlackHalt({
 function startGenericChannel(id, token, key, model, agentCfg) {
   if (id === 'slack' && slackHalt.halted()) throw new Error('Slack is paused by E-STOP; explicitly resume the station before reconnecting.');
   if (id === 'slack') strictFinance.assertSlackAuthorized('connect');
+  if (id === 'slack' && agentCfg && agentCfg.agentId) {
+    const authority = slackAgentAuthority(agentCfg.agentId);
+    if (!authority.ok) throw new Error(authority.error);
+  }
   stopGenericChannel(id);
   const desc = channelRegistry.get(id);
   if (!desc || typeof desc.makeAdapter !== 'function') throw new Error('unknown channel: ' + id);
@@ -10406,10 +10433,13 @@ function startGenericChannel(id, token, key, model, agentCfg) {
       },
       persona: channelPersona(desc.label), classify: Classify.isTaskDirective, redact: redact, emit: chanEmit,
       newId: () => crypto.randomUUID(), now: () => Date.now(), maxMessageLength: desc.maxMessageLength,
+      authorizeSlackAgent: id === 'slack' ? slackAgentAuthority : undefined,
+      askConsent: id === 'slack' ? channelAskConsent : undefined,
+      resolveConsent: id === 'slack' ? channelResolveConsent : undefined,
       directHash: text => crypto.createHash('sha256').update(text).digest('hex'),
-      resolveAgent: (ctx) => router.resolveDock(ctx),   // { agentId, dockId }: the hub runs AT the dock the floor routed to (multi-bay)
+      resolveAgent: id === 'slack' ? null : (ctx) => router.resolveDock(ctx),
       chain: chainRunner,
-      lineOriginFor: (agentId, dockId) => router.lineOriginFor(agentId, dockId),   // work belongs to a line: which line does work ARRIVING at this dock belong to? (null = a direct order)
+      lineOriginFor: id === 'slack' ? null : (agentId, dockId) => router.lineOriginFor(agentId, dockId),
       getTag: (text) => (Classify.getTag ? Classify.getTag(text) : undefined),
       resolveStation: (agentId, dockId) => router.stationFor(agentId, dockId),
       stageBriefFor: (agentId, dockId) => router.stageBrief(agentId, dockId),   // the dock's standing brief rides the run's context (prompt text only)
@@ -11137,6 +11167,7 @@ const ROUTES = [
   { m: 'POST', exact: '/api/session', h: handleApiSession },
   // qsplit, not exact: these carry ?provider= so the page can ask about the provider it is actually on.
   { m: 'POST', exact: '/api/station/ack', h: handleStationAck },
+  { m: 'POST', exact: '/api/station/claim', h: handleStationClaim },
   { m: 'GET', qsplit: '/api/realtime/status', h: handleRealtimeStatus },
   { m: 'POST', qsplit: '/api/realtime/session', h: handleRealtimeSession },
   { m: 'GET', exact: '/api/stt/status', h: media.handleSttStatus },
@@ -13337,6 +13368,14 @@ async function handleStationAck(req, res) {
   if (!id) return json(400, { error: 'missing id' });
   const matched = stationBridge.ack(id, body);
   return json(matched ? 200 : 409, { matched, inFlight: stationBridge.inFlight() });
+}
+
+async function handleStationClaim(req, res) {
+  let body;
+  try { body = JSON.parse(await readBody(req, 4096) || '{}') || {}; }
+  catch (_) { return respondJson(res, 400, { error: 'bad json' }); }
+  const command = stationBridge.claim(body.id);
+  return respondJson(res, command ? 200 : 409, command || { error: 'command unavailable, expired, or unauthorized' });
 }
 
 function handleRealtimeStatus(req, res) {
@@ -19435,6 +19474,12 @@ async function runOnceCore(o) {
   // THIS SAME runOnce per worker; the roster supplies each worker's composed identity (system prompt + model).
   makeOrchestrationTools({
     runOnce, roster: () => agentRoster, key: runKey, model, provider: providerId, baseUrl, reasoningEffort, subagents,
+    preflightWorker: (wire, project) => {
+      if (strictFinance.enabled() && (wire.note || project.projectRoot || project.workdir)) {
+        throw new Error('Strict finance: the configured worker model or project could not be verified; worker not started.');
+      }
+      strictFinance.assertProvider(wire.provider, wire.baseUrl, { model: wire.model });
+    },
     runRecord: (id) => runStore.latest(id),   // team.subagents {runId}: verify a foreground dispatch against run history (#57)
     coordinateResults: require('./overseer.js').isCoordinatorRun({ ...o, agentId, surface }),
     classes: SPECIALIST_CLASSES,   // Class Loadouts S1: the summon-tool class list, composed from the shared catalog (no hardcoded prose)
@@ -20091,6 +20136,11 @@ async function runOnceCore(o) {
   const checkpointedMutationRoots = new Set();
   const capCtx = makeCapCtx(resolved, Object.assign({
     emit, consent, summon, timeoutMs: CAPS.toolTimeoutMs, runId, streamId, signal: signal, ownerTrusted,
+    requestCommanderApproval: (call, tool) => {
+      const slack = genericChannels.slack;
+      if (!slack || !slack.hub || !genericStatus.slack || !genericStatus.slack.connected) return Promise.resolve('deny');
+      return slack.hub.requestCommanderApproval({ agentId, runId, signal, call, tool });
+    },
     // Host-minted routine identity for routine.notepad. Interactive/model-authored runs cannot name another
     // job: only the autonomous schedule path receives this context field.
     cronJobId: (surface === 'autonomous' && trigger === 'schedule') ? String(o.cronJobId || '') : '',
@@ -24005,6 +24055,10 @@ async function handleGenericChannelConnect(req, res, id) {
   const model = String(body.model || '').trim() || String(saved.model || '');
   const reasoningEffort = resolveReasoningEffort(provider, body.reasoningEffort || body.reasoning_effort || saved.reasoningEffort);
   const agentId = String(body.agentId || '').trim() || String(saved.agentId || '');
+  if (id === 'slack' && agentId) {
+    const authority = slackAgentAuthority(agentId);
+    if (!authority.ok) return json(403, { error: authority.error });
+  }
   const system = (typeof body.system === 'string' && body.system) ? body.system : String(saved.system || '');
   const name = String(body.agentName || '').trim() || String(saved.name || '');
   const endpoint = String(body.endpoint || '').trim() || String(saved.endpoint || '');
@@ -24049,6 +24103,10 @@ async function handleGenericChannelSync(req, res, id) {
   if (!hasAuth) return json(200, { synced: false });   // nothing connected/configured — ignore quietly
   const patch = {};
   if (typeof body.agentId === 'string' && body.agentId.trim()) patch.agentId = body.agentId.trim();
+  if (id === 'slack' && (patch.agentId || rec.agentId)) {
+    const authority = slackAgentAuthority(patch.agentId || rec.agentId);
+    if (!authority.ok) return json(403, { error: authority.error });
+  }
   if (typeof body.system === 'string') patch.system = body.system;
   if (typeof body.model === 'string' && body.model.trim()) patch.model = body.model.trim();
   if (typeof body.provider === 'string' && body.provider.trim()) patch.provider = normalizeProvider(body.provider.trim());
@@ -25806,8 +25864,16 @@ async function handleChannelHandoff(req, res) {
   if (agentId && !isAgentId(agentId)) return json(400, { error: 'invalid agentId' });
   const bot = /^telegram:([^:]+)$/.exec(channel);
   const storeKey = bot ? bot[1] + '|' + chatId : chatId;
+  if (channel === 'slack') {
+    try { channelStore.assertSlackChatMapSafe(); }
+    catch (e) { failNote('channels.slack.chat.handoff', e); return json(503, { error: 'Slack chat bindings require reconciliation.' }); }
+  }
   const prior = channelStore.getChatRecord(storeKey);
   if (prior && prior.channel && String(prior.channel) !== channel) return json(409, { error: 'chatId is already owned by ' + prior.channel });
+  if (channel === 'slack') {
+    const authority = slackAgentAuthority(agentId || (prior && prior.agentId));
+    if (!authority.ok) return json(403, { error: authority.error });
+  }
   const patch = { channel, chatId, streamId };
   if (agentId) patch.agentId = agentId;
   const saved = channelStore.saveChatRecord(storeKey, patch);

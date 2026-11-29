@@ -461,8 +461,9 @@
       // STOP MEANS STOP: an already-aborted run signal is refused at the door. childAbort below only THREADS an
       // aborted signal into the child — a tool that ignores ctx.signal would still run to completion.
       if (ctx.signal && ctx.signal.aborted) return errResult('skipped: cancelled — the run was stopped before ' + call.name + ' ran', 'skipped - cancelled');
+      let financeAdmission = null;
       if (financialGuard) {
-        try { financialGuard(call, tool); }
+        try { financeAdmission = financialGuard(call, tool, ctx); }
         catch (error) { return errResult(error.message, 'strict-finance-blocked'); }
       }
 
@@ -493,9 +494,24 @@
       catch (e) { v = { ok: false, errors: ['schema error: ' + ((e && e.message) || e)] }; }
       if (!v.ok) return errResult('invalid arguments for ' + call.name + ': ' + v.errors.join('; '));
 
+      let slackApproved = false, approvedOperation = null, slackDecision = null;
+      if (financeAdmission && financeAdmission.requireSlackApproval === true) {
+        if (typeof ctx.requestCommanderApproval !== 'function') return errResult('Q approval via Slack is unavailable; no action was authorized.', 'denied');
+        try { approvedOperation = JSON.stringify({ name: call.name, args: call.args }); }
+        catch (e) { return errResult('The complete operation could not be verified; no action was authorized.', 'denied'); }
+        try { slackDecision = await ctx.requestCommanderApproval(call, tool); }
+        catch (e) { failNote('tools.registry.slackApproval', e); return errResult('Q approval via Slack failed; no action was authorized.', 'denied'); }
+        if (!slackDecision || slackDecision.decision !== 'once' || typeof slackDecision.isValid !== 'function'
+            || (ctx.signal && ctx.signal.aborted)) return errResult('Q approval via Slack was not granted; no action was authorized.', 'denied');
+        try {
+          if (JSON.stringify({ name: call.name, args: call.args }) !== approvedOperation) return errResult('The operation changed while awaiting approval; no action was authorized.', 'denied');
+        } catch (e) { return errResult('The operation could not be reverified; no action was authorized.', 'denied'); }
+        slackApproved = true;
+      }
+
       // consent gate (M1.4): a denied/cancelled prompt performs NO action
       // external-unknown authority is itself an exact, non-cacheable one-call prompt.
-      if (tool.requiresConsent && ctx.consent && !(authority && authority.oneShot === true)) {
+      if (tool.requiresConsent && ctx.consent && !slackApproved && !(authority && authority.oneShot === true)) {
         let c;
         try { c = await ctx.consent(call, tool); } catch (e) { c = { allow: false, reason: 'consent error' }; }
         if (!c || !c.allow) return errResult('consent denied for ' + call.name + (c && c.reason ? ': ' + c.reason : ''), 'denied');
@@ -552,7 +568,7 @@
       // fit its own rows inside the same budget this dispatch will enforce on its result.
       const hostCap = hostOutputCap(ctx);
       const limit = hostCap || OUTPUT_MAX;
-      const runCtx = ac !== ctx.signal ? Object.assign({}, ctx, { signal: ac.signal, outputMax: limit }) : ctx;
+      const runCtx = Object.assign({}, ctx, { signal: ac.signal, outputMax: limit, slackApproved });
       const startedAt = (ctx.clock && typeof ctx.clock.now === 'function') ? ctx.clock.now() : 0;
       const elapsed = () => ((ctx.clock && typeof ctx.clock.now === 'function') ? ctx.clock.now() - startedAt : 0);
       try {
@@ -569,6 +585,31 @@
             });
           }
           if (boundary && boundary.ok === false) return boundary;
+        }
+        if (financeAdmission && typeof financeAdmission.recheck === 'function') {
+          try { financeAdmission.recheck(); }
+          catch (e) { return errResult(e.message, 'strict-finance-blocked'); }
+        }
+        if (slackApproved) {
+          let valid = false;
+          try {
+            valid = JSON.stringify({ name: call.name, args: call.args }) === approvedOperation
+              && !(ctx.signal && ctx.signal.aborted) && slackDecision.isValid() === true;
+            if (valid && ctx.canUse) valid = !!ctx.canUse(call, tool)?.ok;
+          } catch (e) { failNote('tools.registry.slackApproval.revalidate', e); }
+          if (!valid) return errResult('The approved operation changed or its authority was revoked; no action was authorized.', 'denied');
+          try { financeAdmission.confirm(); }
+          catch (e) { return errResult(e.message, 'strict-finance-blocked'); }
+          runCtx.claimSlackApproval = () => {
+            try {
+              return JSON.stringify({ name: call.name, args: call.args }) === approvedOperation
+                && !(ctx.signal && ctx.signal.aborted) && !ac.signal.aborted
+                && slackDecision.isValid() === true && (!ctx.canUse || !!ctx.canUse(call, tool)?.ok);
+            } catch (e) {
+              failNote('tools.registry.slackApproval.claim', e);
+              return false;
+            }
+          };
         }
         const graceMs = graceOf(ctx.cancelGraceMs) != null ? graceOf(ctx.cancelGraceMs) : (registryGraceMs != null ? registryGraceMs : DEFAULT_CANCEL_GRACE_MS);
         const work = withCancelGrace(tool.run(call.args, runCtx), ctx.signal, graceMs);

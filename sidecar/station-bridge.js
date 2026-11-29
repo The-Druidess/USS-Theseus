@@ -27,6 +27,7 @@ function makeStationBridge(opts) {
   // Injected so tests can drive ids without guessing. No clock here on purpose: nothing in this file needs
   // wall time, and a literal Date.now() would make the module non-deterministic for no benefit.
   const newId = opts.newId || (() => require('node:crypto').randomUUID());
+  const newClaimToken = opts.newClaimToken || (() => require('node:crypto').randomUUID());
   const setTimer = opts.setTimeout || setTimeout;
   const clearTimer = opts.clearTimeout || clearTimeout;
 
@@ -34,27 +35,38 @@ function makeStationBridge(opts) {
 
   /* Ask the page to run a verb. Resolves { ok:true, result } or { ok:false, error } — NEVER throws and never
      hangs: an unattended station resolves ok:false once the timeout lapses. */
-  function request(verb, args) {
+  function request(verb, args, options) {
     const id = String(newId());
+    const claim = options && options.claim;
+    const signal = options && options.signal;
     return new Promise(resolve => {
+      if (signal && signal.aborted) {
+        return resolve({ ok: false, error: 'station command cancelled before dispatch', verb });
+      }
+      const onAbort = () => {
+        const entry = pending.get(id);
+        if (entry && !entry.claimed) settle({ ok: false, error: 'station command cancelled before execution', verb });
+      };
       const settle = out => {
         const entry = pending.get(id);
         if (!entry) return;                 // already settled — a late ack for a timed-out command is dropped
         pending.delete(id);
         try { clearTimer(entry.timer); } catch (_) {}
+        if (signal) signal.removeEventListener('abort', onAbort);
         resolve(out);
       };
-      const timer = setTimer(() => settle({
-        ok: false,
-        error: 'no station page answered — open StarNet to run station commands',
-        verb,
-        unattended: true
-      }), timeoutMs);
+      const timer = setTimer(() => {
+        const entry = pending.get(id);
+        settle(entry && entry.claimed
+          ? { ok: false, error: 'station command was claimed but its outcome is unknown; inspect state before retrying', verb }
+          : { ok: false, error: 'no station page answered — open StarNet to run station commands', verb, unattended: true });
+      }, timeoutMs);
       // unref so a pending command can never hold the process open at shutdown
       try { if (timer && typeof timer.unref === 'function') timer.unref(); } catch (_) {}
-      pending.set(id, { resolve: settle, timer, verb });
+      pending.set(id, { resolve: settle, timer, verb, args: args || {}, claim, claimed: false });
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
       try {
-        emit('station.command', { id, verb, args: args || {} });
+        emit('station.command', { id, verb, args: claim ? {} : (args || {}) });
       } catch (e) {
         settle({ ok: false, error: 'could not reach the station page: ' + ((e && e.message) || e), verb });
       }
@@ -65,17 +77,35 @@ function makeStationBridge(opts) {
      rather than pretending an unknown ack mattered. */
   function ack(id, outcome) {
     const entry = pending.get(String(id || ''));
-    if (!entry) return false;
     const out = outcome && typeof outcome === 'object' ? outcome : {};
+    if (!entry || (entry.claim && (!entry.claimed || out.claimToken !== entry.claimToken))) return false;
     entry.resolve(out.ok
       ? { ok: true, result: out.result === undefined ? null : out.result, verb: entry.verb }
       : { ok: false, error: String(out.error || 'the station refused the command'), verb: entry.verb });
     return true;
   }
 
+  function claim(id) {
+    const entry = pending.get(String(id || ''));
+    if (!entry || typeof entry.claim !== 'function' || entry.claimed) return null;
+    let allowed = false;
+    try { allowed = entry.claim() === true; } catch (_) { allowed = false; }
+    if (!allowed) {
+      entry.resolve({ ok: false, error: 'station command authorization was revoked before execution', verb: entry.verb });
+      return null;
+    }
+    try { entry.claimToken = String(newClaimToken()); } catch (_) { entry.claimToken = ''; }
+    if (!entry.claimToken) {
+      entry.resolve({ ok: false, error: 'could not authenticate the station command claim', verb: entry.verb });
+      return null;
+    }
+    entry.claimed = true;
+    return { verb: entry.verb, args: entry.args, claimToken: entry.claimToken };
+  }
+
   function inFlight() { return pending.size; }
 
-  return { request, ack, inFlight };
+  return { request, ack, claim, inFlight };
 }
 
 module.exports = { makeStationBridge, DEFAULT_TIMEOUT_MS };

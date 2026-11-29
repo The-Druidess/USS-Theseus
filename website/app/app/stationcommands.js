@@ -133,7 +133,7 @@ const StationCommands = (() => {
       return { agent: x.name, personality: row().personaId, applies: 'next reply' };
     }
     if (act === 'agent.rename') {
-      if (!cfg.setName || !cfg.setName(x.id, a.name)) throw new Error('that name could not be used (it needs letters; names are up to 18 characters)');
+      if (!cfg.setName || !cfg.setName(x.id, a.name)) throw new Error('that name could not be used (it needs letters; names are up to 32 characters)');
       const nm = row().name;
       await proveCrewSaved(x.id, r => r && r.name === nm, 'the rename');
       return { agent: x.id, was: x.name, name: nm };
@@ -797,7 +797,9 @@ const StationCommands = (() => {
 
     'station.manage_task': async (a) => {
       const action = String((a && a.action) || '');
-      const task = resolveTask(a && a.task, action === 'restore');
+      const task = a && a.exactTaskId === true && action === 'remove'
+        ? taskRows(false).find(w => w.id === String(a.task || '').trim()) : resolveTask(a && a.task, action === 'restore');
+      if (!task) throw new Error('task ID not found — list tasks and approve the exact ID');
       const before = taskView(task);
       let removed = false;
       if (action === 'move') {
@@ -1091,14 +1093,29 @@ const StationCommands = (() => {
   }
 
   async function run(id, verb, args) {
-    let out;
+    let out, claimToken;
     try {
+      if (verb === 'station.remove_approved_task') {
+        const response = await fetch('/api/station/claim', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id })
+        });
+        if (!response.ok) throw new Error('task removal authorization is unavailable or expired');
+        const command = await response.json();
+        if (!command || command.verb !== verb || typeof command.claimToken !== 'string' || !command.claimToken
+            || !command.args || command.args.action !== 'remove'
+            || command.args.exactTaskId !== true) throw new Error('invalid authorized task removal');
+        claimToken = command.claimToken;
+        args = command.args;
+        verb = 'station.manage_task';
+      }
       const fn = VERBS[String(verb || '')];
       if (!fn) throw new Error('unknown station verb: ' + verb);
       out = { id, ok: true, result: await fn(args || {}) };
     } catch (error) {
       out = { id, ok: false, error: String((error && error.message) || error) };
     }
+    if (claimToken) out.claimToken = claimToken;
     try {
       await fetch('/api/station/ack', {
         method: 'POST',

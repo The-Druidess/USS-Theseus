@@ -38,7 +38,9 @@ assert.ok(/Q\.saveDraft\(button\.dataset\.qKey, input\.value, text\.value, event
   windows['q-mail'](mailBody);
   assert.match(directiveBody.innerHTML, /id="q-directive"/);
   assert.match(directiveBody.innerHTML, /ADD A NEW DIRECTIVE/);
-  assert.match(directiveBody.innerHTML, /Automatic midnight handoff and activation are not available yet/);
+  assert.match(directiveBody.innerHTML, /Automatic midnight handoff is not available/);
+  assert.match(directiveBody.innerHTML, /id="q-active-hierarchy"/);
+  assert.match(directiveBody.innerHTML, /data-q-action="save-hierarchy"/);
   for (const key of ['prime', 'human', 'hierarchy', 'coordination']) {
     assert.ok(directiveBody.innerHTML.includes('data-q-title="' + key + '"'), key + ' has an editable title');
   }
@@ -307,6 +309,9 @@ const previousTheseusHierarchy = [
 ].join('\n');
 assert.strictEqual(reloaded.hydrate({ directive: 'Restored directive.', hierarchy: previousTheseusHierarchy }), true);
 assert.strictEqual(reloaded.hierarchy(), defaultHierarchy, 'the previously shipped Theseus default migrates to the current hierarchy');
+const renamedSecurity = defaultHierarchy.replace('Chief Security Officer – Clearance Level 2', 'Tactical Officer – Clearance Level 2');
+assert.strictEqual(reloaded.hydrate({ directive: 'Restored directive.', hierarchy: renamedSecurity }), true);
+assert.strictEqual(reloaded.hierarchy(), defaultHierarchy, 'a saved legacy security title is renamed without changing its clearance');
 const levelFourChiefOpsHierarchy = defaultHierarchy.replace('Chief Ops Officer – Clearance Level 3', 'Chief Ops Officer – Clearance Level 4');
 assert.strictEqual(reloaded.hydrate({ directive: 'Restored directive.', hierarchy: levelFourChiefOpsHierarchy }), true);
 assert.strictEqual(reloaded.authorityFor({ id: 'chief-ops', name: 'Chief Ops Officer' }).level, 3,
@@ -471,5 +476,40 @@ assert.strictEqual(reloaded.messages().length, 0);
   assert.match(status.textContent, /active for new agent runs/);
   assert.equal(button.disabled, false);
   assert(notices.some(row => /no dispatch/i.test(row.message)));
+
+  let hierarchy = 'Existing active roster';
+  const hierarchyDraft = { title: 'S-01 Draft', text: 'Keep this draft', savedAt: 1 };
+  let callsToSet = 0;
+  fakeStore.hierarchy = () => hierarchy;
+  fakeStore.drafts = () => ({ hierarchy: hierarchyDraft });
+  fakeStore.setHierarchy = textValue => { callsToSet++; hierarchy = textValue; return { ok: true }; };
+  context.App = { configSynced: async () => true };
+  context.CloudSave = { flushForUpdate: async () => ({ ok: true }) };
+  context.fetch = async () => ({ ok: true, json: async () => ({ save: { qTerminal: { hierarchy } } }) });
+  const hierarchyBody = { isConnected: true, querySelectorAll: () => [] };
+  windows.q(hierarchyBody);
+  const hierarchyStatus = { textContent: '' }, hierarchyText = { value: 'New active roster' };
+  const hierarchySection = { querySelector: selector => selector === '#q-active-hierarchy' ? hierarchyText : hierarchyStatus };
+  const hierarchyButton = { dataset: { qAction: 'save-hierarchy' }, closest: () => hierarchySection, disabled: false };
+  const hierarchyEvent = { isTrusted: true, target: { closest: selector => selector === '[data-q-action]' ? hierarchyButton : null } };
+  await hierarchyBody.onclick({ ...hierarchyEvent, isTrusted: false });
+  assert.equal(callsToSet, 0, 'synthetic events cannot activate a hierarchy');
+  await hierarchyBody.onclick(hierarchyEvent);
+  assert.equal(hierarchy, 'New active roster');
+  assert.match(hierarchyStatus.textContent, /saved and applied/);
+  assert.equal(hierarchyDraft.text, 'Keep this draft', 'activation preserves the existing hierarchy draft');
+  hierarchy = 'Changed elsewhere';
+  hierarchyText.value = 'Stale edit';
+  await hierarchyBody.onclick(hierarchyEvent);
+  assert.equal(callsToSet, 1, 'stale editors cannot overwrite a concurrent hierarchy change');
+  assert(notices.some(row => /changed since this editor opened/.test(row.message)));
+  assert.match(hierarchyStatus.textContent, /changed since this editor opened/);
+  const failingBody = { isConnected: true, querySelectorAll: () => [] };
+  windows.q(failingBody);
+  hierarchyText.value = 'Another active roster';
+  context.CloudSave.flushForUpdate = async () => ({ ok: false });
+  await failingBody.onclick(hierarchyEvent);
+  assert.match(hierarchyStatus.textContent, /could not be verified/, 'failed durable saves are not reported as success');
+  assert.equal(hierarchyDraft.text, 'Keep this draft');
   console.log('Q terminal: draft persistence and explicit F-00 activation passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

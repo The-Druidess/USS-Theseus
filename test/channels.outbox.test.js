@@ -6,9 +6,10 @@
 const A = require('./_assert.js');
 const pathMod = require('path');
 const { makeChannelStore } = require('../sidecar/channels/store.js');
-const { makeChannelHub } = require('../sidecar/channels/hub.js');
+const { makeChannelHub: makeChannelHubBase } = require('../sidecar/channels/hub.js');
 const crypto = require('node:crypto');
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+const makeChannelHub = options => makeChannelHubBase(Object.assign({ authorizeSlackDirect: () => true }, options));
 
 function memFs() {
   const files = new Map();
@@ -46,7 +47,7 @@ function mkHub(store, sendImpl, events) {
     let finish;
     const pending = new Promise(resolve => { finish = resolve; });
     const makeHub = s => makeChannelHub({
-      channel: 'slack', store: s, runOnce: async () => {}, emit: () => {}, directHash: digest,
+      channel: 'slack', store: s, runOnce: async () => {}, emit: () => {}, directHash: digest, authorizeSlackDirect: () => true,
       send: async (_chat, text) => { sent.push(text); return pending; }
     });
     const hub = makeHub(store), options = { idempotencyKey: digest('operation-1') };
@@ -65,7 +66,7 @@ function mkHub(store, sendImpl, events) {
   {
     const store = mkStore(), sent = [];
     const hub = makeChannelHub({
-      channel: 'slack', store, runOnce: async () => {}, emit: () => {}, directHash: digest,
+      channel: 'slack', store, runOnce: async () => {}, emit: () => {}, directHash: digest, authorizeSlackDirect: () => true,
       send: async (_chat, text) => { sent.push(text); return { ok: false, deliveryUnknown: true }; }
     });
     const options = { idempotencyKey: digest('operation-unknown') };
@@ -80,7 +81,7 @@ function mkHub(store, sendImpl, events) {
   {
     const store = mkStore(), sent = [];
     const hub = makeChannelHub({
-      channel: 'slack', store, runOnce: async () => {}, emit: () => {}, directHash: digest,
+      channel: 'slack', store, runOnce: async () => {}, emit: () => {}, directHash: digest, authorizeSlackDirect: () => true,
       outboxRetryMs: 60000,
       send: async (_chat, text) => {
         sent.push(text);
@@ -450,6 +451,7 @@ function mkHub(store, sendImpl, events) {
     let runs = 0, sends = 0;
     const makeHub = s => makeChannelHub({
       channel: 'slack', store: s, emit: (name, payload) => events.push([name, payload]),
+      isOwner: () => true, authorizeSlackAgent: () => ({ ok: true }),
       runOnce: async o => { runs++; o.emit('agent.token', { delta: 'answer' }); o.emit('agent.run.end', { reason: 'done' }); },
       send: async () => { sends++; return { ok: true }; },
       secrets: () => ({ key: 'k', model: 'm', configured: true })

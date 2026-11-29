@@ -87,6 +87,37 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   A.eq(ro.calls[1].key, 'LEAD-KEY', 'same-provider worker uses the lead run key');
 }
 
+{
+  const ro = fakeRunOnce();
+  const roster = new Map([['researcher', { system: 'R', model: 'paid-model', provider: 'openrouter' }]]);
+  const { dispatchTool } = makeOrchestrationTools({
+    runOnce: ro, roster: () => roster, model: 'local-model', provider: 'ollama',
+    providerAuth: () => ({ provider: 'openrouter', key: 'test', baseUrl: 'https://example.test' }),
+    preflightWorker: () => { throw new Error('Strict finance: provider blocked'); }, newId: counter()
+  });
+  const out = await dispatchTool.run({ workers: [{ agentId: 'researcher', prompt: 'review' }] }, { agentId: 'agent' });
+  A.eq(ro.calls.length, 0, 'a refused worker provider never starts the worker host');
+  A.ok(/worker not started: Strict finance/.test(out.content), 'the worker preflight refusal is reported');
+}
+
+{
+  const ro = fakeRunOnce();
+  const roster = new Map([['researcher', { system: 'R', provider: 'openrouter' }]]);
+  const { dispatchTool } = makeOrchestrationTools({
+    runOnce: ro, roster: () => roster, model: 'local-model', provider: 'ollama',
+    preflightWorker: wire => { if (wire.note) throw new Error('Strict finance: worker provider fallback'); }, newId: counter()
+  });
+  const out = await dispatchTool.run({ workers: [{ agentId: 'researcher', prompt: 'review' }] }, { agentId: 'agent' });
+  A.eq(ro.calls.length, 0, 'a provider-only pin cannot silently fall back under strict finance');
+  A.ok(/worker not started: Strict finance/.test(out.content), 'the provider-only fallback refusal is reported');
+  const unguarded = makeOrchestrationTools({
+    runOnce: ro, roster: () => roster, model: 'local-model', provider: 'ollama', newId: counter()
+  });
+  const fallback = await unguarded.dispatchTool.run({ workers: [{ agentId: 'researcher', prompt: 'review' }] }, { agentId: 'agent' });
+  A.eq(ro.calls[0].model, 'local-model', 'ordinary fallback retains the lead model');
+  A.ok(/no selected model/.test(JSON.parse(fallback.content)[0].note), 'ordinary provider fallback is disclosed');
+}
+
 // ---- cross-provider fallback: no credential for the worker's provider -> lead's provider+MODEL (never the
 //      foreign model down the lead's wire), with an honest note in the dispatch result ----
 {

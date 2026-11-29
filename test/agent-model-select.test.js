@@ -80,9 +80,37 @@ A.ok(/access\.config\.setName/.test(ui), 'rename persists through config.setName
 // ---- setAgentName: display-only rename that keeps the prompt + floor honest, then persists ----
 A.ok(/function setAgentName\(/.test(appjs), 'App implements setAgentName');
 A.ok(/setName:\s*setAgentName/.test(appjs), 'setName is exposed on the config access surface');
-A.ok(/function setAgentName[\s\S]{0,600}toUpperCase\(\)\.slice\(0, 18\)/.test(appjs), 'the name is normalized (UPPER, capped 18) like a summoned name');
+A.ok(/function setAgentName[\s\S]{0,600}toUpperCase\(\)\.slice\(0, 32\)/.test(appjs), 'the name is normalized and accommodates full Bridge role titles');
+A.ok(/id="ag-rename-in"[^>]*maxlength="32"/.test(ui), 'the dossier accepts a full Chief Security Officer title');
 A.ok(/function setAgentName[\s\S]{0,1200}composeSystemPrompt\(a\)/.test(appjs), 'rename recomposes the system prompt (the default identity embeds the name)');
 A.ok(/function setAgentName[\s\S]{0,1800}pushRoster\(\)[\s\S]{0,120}persist\(\)/.test(appjs), 'rename reaches the sidecar roster + persists');
+{
+  const officer = { id: 'security', name: 'TACTICAL OFFICER', role: 'specialist',
+    model: 'qwen3:14b', docs: { identity: 'Custom identity' } };
+  const rename = Function('agents', 'agent', 'agentDocs', 'baseIdentity', 'composeSystemPrompt',
+    'recomposeOrchestrators', 'renderRail', 'pushRoster', 'persist',
+    A.fnBody(appjs, 'function setAgentName(') + '; return setAgentName;')(
+    new Map([[officer.id, officer]]), null, a => a.docs, () => 'default identity', () => 'prompt',
+    () => {}, () => {}, () => {}, () => {});
+  A.eq(rename(officer.id, 'Chief Security Officer'), true, 'the full Bridge title can be assigned');
+  A.eq(officer.name, 'CHIEF SECURITY OFFICER', 'the title is not truncated');
+  A.eq(officer.model, 'qwen3:14b', 'renaming preserves the pinned model');
+  A.eq(officer.docs.identity, 'Custom identity', 'renaming preserves a custom identity');
+}
+{
+  const migrate = Function(A.fnBody(appjs, 'function migrateSecurityOfficerTitle(') + '; return migrateSecurityOfficerTitle;')();
+  const officer = { name: 'TACTICAL OFFICER', model: 'qwen3:14b',
+    purpose: 'Bridge role: Tactical Officer.', docs: { identity: 'You are TACTICAL OFFICER.', directive: 'The tactical officer reports to Q.' } };
+  migrate(officer, false);
+  A.eq(officer.name, 'CHIEF SECURITY OFFICER', 'saved officer receives the full title');
+  A.eq(officer.purpose, 'Bridge role: Chief Security Officer.', 'saved purpose refers to the new title');
+  A.eq(officer.docs.identity, 'You are CHIEF SECURITY OFFICER.', 'saved identity refers to the new title');
+  A.eq(officer.docs.directive, 'The chief security officer reports to Q.', 'saved directive refers to the new title');
+  A.eq(officer.model, 'qwen3:14b', 'migration preserves the model');
+  const collision = { name: 'TACTICAL OFFICER' };
+  migrate(collision, true);
+  A.eq(collision.name, 'TACTICAL OFFICER', 'a conflicting title does not rename a second agent');
+}
 
 // ---- World.relabel: the floor nameplate follows a rename ----
 A.ok(/function relabel\(id, name\)/.test(world), 'World implements relabel');
@@ -176,13 +204,19 @@ for (const file of ['frontend/app/stationui.js', 'website/app/app/stationui.js']
 for (const file of ['frontend/app/app.js', 'website/app/app/app.js']) {
   const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
   const treasurer = source.match(/function isTreasurerAgent\(a\) \{[\s\S]*?\n  \}/)[0];
+  const migrateSecurity = A.fnBody(source, 'function migrateSecurityOfficerTitle(');
   const restore = source.match(/function rehydrateRoster\(savedAgents\) \{[\s\S]*?\n  \}/)[0];
   const agents = new Map();
-  new Function('agents', 'agent', 'DATA', 'executionProfileOf', 'agentDocs', 'composeSystemPrompt', 'registerAgent', 'QTerminalStore', 'migrateAgentDirective', treasurer + '\n' + restore + '; rehydrateRoster(' + JSON.stringify([
-    { id: 'inherited', model: null, provider: null, reasoningEffort: null },
+  const hero = { model: 'fixture/managed', provider: 'starnet', reasoningEffort: 'high',
+    docs: { directive: 'Refer security matters to the Tactical Officer.' } };
+  new Function('agents', 'agent', 'DATA', 'executionProfileOf', 'agentDocs', 'composeSystemPrompt', 'registerAgent', 'QTerminalStore', 'migrateAgentDirective', treasurer + '\n' + migrateSecurity + '\n' + restore + '; rehydrateRoster(' + JSON.stringify([
+    { id: 'inherited', model: null, provider: null, reasoningEffort: null,
+      docs: { directive: 'Report to the tactical officer.' } },
     { id: 'legacy', model: '' },
-    { id: 'pinned', model: 'fixture/byok', provider: 'openrouter', reasoningEffort: 'low' }
-  ]) + ');')(agents, { model: 'fixture/managed', provider: 'starnet', reasoningEffort: 'high' }, { DEFAULT_SKIN: 'default' }, () => 'local', () => {}, () => '', () => {}, QTerminalStore, () => {});
+    { id: 'pinned', model: 'fixture/byok', provider: 'openrouter', reasoningEffort: 'low' },
+    { id: 'security', name: 'TACTICAL OFFICER', model: 'qwen3:14b', provider: 'ollama',
+      docs: { identity: 'You are TACTICAL OFFICER.' } }
+  ]) + ');')(agents, hero, { DEFAULT_SKIN: 'default' }, () => 'local', () => {}, () => '', () => {}, QTerminalStore, () => {});
   for (const id of ['inherited', 'legacy']) {
     A.eq(agents.get(id).model, null, file + ': ' + id + ' stays unpinned after reload');
     A.eq(agents.get(id).provider, null, file + ': ' + id + ' does not acquire the managed provider on reload');
@@ -191,5 +225,18 @@ for (const file of ['frontend/app/app.js', 'website/app/app/app.js']) {
   A.eq(agents.get('pinned').model, 'fixture/byok', file + ': explicit model survives reload');
   A.eq(agents.get('pinned').provider, 'openrouter', file + ': explicit provider survives reload');
   A.eq(agents.get('pinned').reasoningEffort, 'low', file + ': explicit effort survives reload');
+  A.eq(agents.get('security').name, 'CHIEF SECURITY OFFICER', file + ': security title survives roster rehydration');
+  A.eq(agents.get('security').docs.identity, 'You are CHIEF SECURITY OFFICER.', file + ': security identity migrates with its name');
+  A.eq(agents.get('security').model, 'qwen3:14b', file + ': security model stays pinned');
+  A.eq(hero.docs.directive, 'Refer security matters to the Chief Security Officer.', file + ': Commander instructions reference the new title');
+  A.eq(agents.get('inherited').docs.directive, 'Report to the chief security officer.', file + ': other crew instructions reference the new title');
+  const conflictAgents = new Map();
+  const conflictHero = { docs: { directive: 'Refer to the Tactical Officer.' } };
+  new Function('agents', 'agent', 'DATA', 'executionProfileOf', 'agentDocs', 'composeSystemPrompt', 'registerAgent', 'QTerminalStore', 'migrateAgentDirective', treasurer + '\n' + migrateSecurity + '\n' + restore + '; rehydrateRoster(' + JSON.stringify([
+    { id: 'old-security', name: 'TACTICAL OFFICER', docs: { identity: 'Tactical Officer' } },
+    { id: 'new-security', name: 'CHIEF SECURITY OFFICER' }
+  ]) + ');')(conflictAgents, conflictHero, { DEFAULT_SKIN: 'default' }, () => 'local', () => {}, () => '', () => {}, QTerminalStore, () => {});
+  A.eq(conflictHero.docs.directive, 'Refer to the Tactical Officer.', file + ': conflicting officers do not rewrite references ambiguously');
+  A.eq(conflictAgents.get('old-security').name, 'TACTICAL OFFICER', file + ': conflicting officers do not merge identities');
 }
 A.report('agent-model-select.test');
