@@ -153,6 +153,39 @@ for (const [name, role, level] of assignments) {
 assert.strictEqual(Q.authorityFor({ id: 'bridge-commander', name: 'Jean-Luc Picard' }).listed, true, 'Jean-Luc resolves to the Commander role');
 assert.strictEqual(Q.authorityFor({ id: 'human', name: 'The Captain (Q; aka me)' }).level, 0, 'Captain/Q alias resolves to Clearance Level 0');
 {
+  const annotatedHierarchy = [
+    'Q – Level 0',
+    'The Commander: Jean-Luc Picard [as Dixon Hill] – Level 1',
+    'The First Officer: Lt. Data [as Sherlock Holmes] – Level 2',
+    'Chief Security Officer: Worf – Level 2',
+    'Second Security Officer: Odo – Level 2',
+    'Chief Engineer: Miles O’Brien – Level 2',
+    'Chief Med Officer: Beverly Crusher – Level 3',
+    'Second Med Officer: The Doctor (EMH) – Level 3',
+    'Chief Science Officer: Geordi LaForge – Level 3',
+    'Second Science Officer: Jadzia Dax – Level 3',
+    'Chief Ops Officer: Kira Nyres [as the Intendant] – Level 3'
+  ].join('\n');
+  const snapshot = Object.assign({}, Q.serialize(), { hierarchy: annotatedHierarchy });
+  const assignments = [
+    [{ id: 'agent', name: 'COMMANDER' }, 'The Commander: Jean-Luc Picard [as Dixon Hill]', 1],
+    [{ id: 'chief-security', name: 'CHIEF SECURITY OFFICER' }, 'Chief Security Officer: Worf', 2],
+    [{ id: 'odo', name: 'Odo' }, 'Second Security Officer: Odo', 2],
+    [{ id: 'engineer', name: 'CHIEF ENGINEER' }, 'Chief Engineer: Miles O’Brien', 2],
+    [{ id: 'doctor', name: 'The Doctor (EMH)' }, 'Second Med Officer: The Doctor (EMH)', 3],
+    [{ id: 'jadzia', name: 'Jadzia Dax' }, 'Second Science Officer: Jadzia Dax', 3],
+    [{ id: 'ops', name: 'CHIEF OPS OFFICER' }, 'Chief Ops Officer: Kira Nyres [as the Intendant]', 3]
+  ];
+  assert.strictEqual(Q.parseHierarchy(annotatedHierarchy).ok, true, 'annotated role titles are a valid hierarchy');
+  for (const [agent, role, level] of assignments) {
+    assert.match(Q.promptClause(agent, snapshot),
+      new RegExp('YOUR ROSTER ASSIGNMENT: ' + role.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' — Clearance Level ' + level + ' \\(listed\\)'),
+      agent.name + ' resolves through the annotated hierarchy title');
+  }
+  assert.strictEqual(Q.parseHierarchy(annotatedHierarchy + '\nChief Engineer – Level 3').ok, false,
+    'annotated and plain titles cannot create duplicate assignments for one role');
+}
+{
   const before = Q.serialize();
   const snapshot = {
     directive: 'Snapshot-only prime directive.',
