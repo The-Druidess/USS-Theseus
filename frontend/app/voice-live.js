@@ -153,7 +153,7 @@ const VoiceLive = (() => {
         '<button id="lv-pause" class="bb" type="button" aria-pressed="false">PAUSE MIC</button>',
         '<button id="lv-send" class="bb" type="button" disabled>SEND NOW</button>',
       '</div>',
-      '<p id="lv-heard" class="lv-heard" aria-live="polite">Speak naturally — the transcript lands in COMMS.</p>',
+      '<p id="lv-heard" class="lv-heard" aria-live="polite">Speak naturally — the transcript lands in chat.</p>',
       '<p id="lv-agent" class="lv-say"></p>',
       '<label class="lv-end-control"><span>TURN END</span><select id="lv-endpoint" class="lv-endpoint" aria-label="Pause before sending your turn">',
         '<option value="0">AUTO · ADAPTIVE</option>',
@@ -1244,7 +1244,7 @@ const VoiceLive = (() => {
       setState('warming');
       // The hero line is "what you said" — once the mic is genuinely open it goes back to the
       // invitation instead of stalling on the opening message the whole warm-up.
-      if ($('lv-heard')) $('lv-heard').textContent = 'Speak naturally — the transcript lands in COMMS.';
+      if ($('lv-heard')) $('lv-heard').textContent = 'Speak naturally — the transcript lands in chat.';
       warmupNotice = true;
       caption('agent', 'Microphone is live. Downloading or loading local speech models; this first start can take a few minutes.');
       await pollModels();
@@ -1681,7 +1681,7 @@ const VoiceLive = (() => {
       const row = (v.available || []).find(x => x && x.id === v.current);
       if (row && row.label) $('lv-model').textContent = `ASR ${engineLabel} · VOICE ${row.label} (EDGE)`;
     }).catch(() => {});
-    if ($('lv-heard')) $('lv-heard').textContent = 'Speak naturally — the transcript lands in COMMS.';
+    if ($('lv-heard')) $('lv-heard').textContent = 'Speak naturally — the transcript lands in chat.';
     caption('agent', engine === 'web-speech'
       ? 'Listening with browser speech recognition. Your words appear as they are recognized.'
       : 'Listening with Windows dictation. This fallback returns words after each utterance; live previews require the local speech models.');

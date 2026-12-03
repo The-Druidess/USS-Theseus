@@ -276,8 +276,8 @@
         e.preventDefault();
         const inp = bar.querySelector('.app-change');
         const r = change(id, inp.value);
-        if (r.ok) { inp.value = ''; held.delete(id); notify(r.state === 'queued' ? 'Queued — your crew takes it when the current task finishes.' : 'Sent to your crew — follow along in COMMS.'); paintAll(id); }
-        else if (r.state !== 'empty') notify('COMMS is not ready yet — your text is kept here; press the button again in a moment.', 'warn');
+        if (r.ok) { inp.value = ''; held.delete(id); notify(r.state === 'queued' ? 'Queued — your crew takes it when the current task finishes.' : 'Sent to your crew — follow along in chat.'); paintAll(id); }
+        else if (r.state !== 'empty') notify('Chat is not ready yet — your text is kept here; press the button again in a moment.', 'warn');
       });
       bar.querySelector('.app-refresh').addEventListener('click', () => refreshNow(id));
       bar.querySelector('.app-arm').addEventListener('click', () => turnOnRoutines());
@@ -434,8 +434,8 @@
         const out = await create(name, what);
         nameEl.value = ''; whatEl.value = '';
         msg.textContent = out.sent.ok
-          ? (out.sent.state === 'queued' ? 'Created — queued: your crew builds it when the current task finishes.' : 'Building — follow along in COMMS.')
-          : 'Created, but COMMS was not ready, so your crew does not have it yet. Your description is in the box under the app\'s window — press BUILD there.';
+          ? (out.sent.state === 'queued' ? 'Created — queued: your crew builds it when the current task finishes.' : 'Building — follow along in chat.')
+          : 'Created, but chat was not ready, so your crew does not have it yet. Your description is in the box under the app\'s window — press BUILD there.';
         rerenderList();
       } catch (e) { msg.textContent = (e && e.message) || String(e); }
       finally { btn.disabled = false; }

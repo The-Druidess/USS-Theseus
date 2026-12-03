@@ -207,7 +207,7 @@
     }
     if (su && su.state === 'failed' && !station().open) return 'Could not set up a browser on this computer: ' + su.error;
     const win = station().visible ? ' It is open in its own window too (SHOW WINDOW).' : '';
-    if (d && d.signIn) return 'Sign in here: click the page and type. The agent is waiting and never sees what you type. Click Done in COMMS when you have finished.';
+    if (d && d.signIn) return 'Sign in here: click the page and type. The agent is waiting and never sees what you type. Click Done in chat when you have finished.';
     if (d) return agentLabel(d.agentId) + ' is using the browser. You can click and type in it too.' + win;
     return 'The station browser, shared by you and your agents.' + (station().visible ? ' Use it in its own window, or click this live view to type in it.' : ' Click the page to type in it.') + (station().remembered ? ' Sign-ins are saved.' : '');
   }

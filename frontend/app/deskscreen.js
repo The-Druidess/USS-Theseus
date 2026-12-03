@@ -362,7 +362,7 @@ const DeskScreen = (() => {
       else html = '<div class="ds-off"><span>Thinking…</span><small>Nothing is open on its screen yet.</small></div>';
       const ho = handoffOf(v.aid);
       if (ho) { state = 'ask'; label = (ho.state === 'taken' ? 'YOU HAVE ITS BROWSER' : 'NEEDS YOU') + ' · ' + dur(v.now - v.live.startedAt); html = handoffHtml(ho, v.name) + html; }
-      if (v.ask) html = '<p class="ds-ask">Waiting for your approval' + (v.ask.tool ? ' to use ' + esc(toolName(v.ask.tool)) : '') + '. Answer it in COMMS.</p>' + html;
+      if (v.ask) html = '<p class="ds-ask">Waiting for your approval' + (v.ask.tool ? ' to use ' + esc(toolName(v.ask.tool)) : '') + '. Answer it in chat.</p>' + html;
       if (v.live.partial) html = '<p class="ds-dim">Joined mid-run: screens from before this page was watching aren\'t shown.</p>' + html;
       if (stopNote && v.now - stopAt > 12000) stopNote = 'The station hasn\'t confirmed the stop yet. It is still running.';
     } else if (v.unseen) {
@@ -377,7 +377,7 @@ const DeskScreen = (() => {
         label = (v.last.reason === 'done' ? 'IDLE' : (OUTCOME[v.last.reason] || 'IDLE')) + ' · last screen ' + ago(v.last.endedAt || v.last.ts, v.now);
         html = '<p class="ds-job">Last job: ' + esc(clip(v.last.title || 'Untitled run', 160)) + '</p>'
           + (idx >= 0 ? screenHtml(list[idx], idx, list.length, v)
-            : '<div class="ds-off"><span>' + (scr.key === (v.src && v.src.runId) ? 'Screen off' : 'Loading…') + '</span><small>' + (scr.key === (v.src && v.src.runId) ? 'That job used no tools. Its reply is in COMMS.' : '') + '</small></div>');
+            : '<div class="ds-off"><span>' + (scr.key === (v.src && v.src.runId) ? 'Screen off' : 'Loading…') + '</span><small>' + (scr.key === (v.src && v.src.runId) ? 'That job used no tools. Its reply is in chat.' : '') + '</small></div>');
       } else if (hist) {
         state = 'idle'; label = 'IDLE';
         html = '<div class="ds-off"><span>Screen off</span><small>' + esc(v.name) + ' hasn\'t worked at this desk yet. Give it a task and you\'ll see its screen here.</small></div>';

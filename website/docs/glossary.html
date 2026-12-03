@@ -108,7 +108,7 @@
   <dt>REFIT <span class="app">REFIT STATION</span></dt><dd>Build mode. Ten tools on keys <kbd>0</kbd>&ndash;<kbd>9</kbd>: select, room, hallway, surface, move, delete, prop, belt, dupe, lines. Undo always works.</dd>
   <dt>GEAR / PROP</dt><dd>A placed object. Some gear grants a real ability to the whole crew: <b>DISH</b> = WEB, <b>INTEL CAB</b> = FILES, <b>WORKBENCH</b> = TERMINAL, <b>CORE</b> = MEMORY, <b>STUDIO</b> = IMAGES, <b>CONSOLE</b> = COMPUTE. Place one of each and the station is fully powered.</dd>
   <dt>BAY <span class="app">a desk</span></dt><dd>Where one agent sits. Every bay is another agent working in parallel. An agent&rsquo;s bay needs a computer in its room, or the floor says <b>NO COMPUTE</b>.</dd>
-  <dt>COMMS</dt><dd>The chat panel where you direct the station and where every beat &mdash; rate the work, keep this memory, confirm this quest &mdash; arrives.</dd>
+  <dt>CHAT</dt><dd>The conversation panel where you direct the station and where every beat &mdash; rate the work, keep this memory, confirm this quest &mdash; arrives.</dd>
   <dt>TRUTHFUL TELEMETRY</dt><dd>The station&rsquo;s core law: it never shows state the harness can&rsquo;t prove. A lit desk is a live run; the timer is the real one; a dark belt really won&rsquo;t run.</dd>
 </dl>
 
@@ -117,7 +117,7 @@
   <dt>BELT</dt><dd>The path work takes across the floor. Laid with the BELT tool (<kbd>7</kbd>): click one machine, then another. Lit means &ldquo;this will run&rdquo;; dark means something is missing.</dd>
   <dt>LINE</dt><dd>A whole job&rsquo;s route from front door to out tray: machines plus the belts between them. Every line has a budget ($2.00 per job unless you raise it).</dd>
   <dt>BOX <span class="app">WORK ITEM</span></dt><dd>One job in transit. When you see a box move, an agent is really working right then. The app&rsquo;s tooltips call it a work item.</dd>
-  <dt>INBOX <span class="app">the front door</span></dt><dd>Where outside work &mdash; a routine, a message from a paired chat &mdash; enters and drops onto a belt. Its card holds the line&rsquo;s name and budget. COMMS orders skip it and land at the agent&rsquo;s bay.</dd>
+  <dt>INBOX <span class="app">the front door</span></dt><dd>Where outside work &mdash; a routine, a message from a paired chat &mdash; enters and drops onto a belt. Its card holds the line&rsquo;s name and budget. Chat orders skip it and land at the agent&rsquo;s bay.</dd>
   <dt>OUTBOX <span class="app">the out tray</span></dt><dd>Where finished work leaves the line. Click it to read and rate finished runs.</dd>
   <dt>FILTER <span class="app">a signpost</span></dt><dd>Reads each job&rsquo;s text and sends it down a lane: CODE, RESEARCH, or EVERYTHING ELSE. Never drops work. Needs a default lane.</dd>
   <dt>SPLITTER</dt><dd>Fans work across its lanes. Alone: jobs take turns (load-balance). With a JOINER downstream: every lane gets the same job (fan-out).</dd>
@@ -132,7 +132,7 @@
 <h2 id="work">Work</h2>
 <dl class="gloss">
   <dt>RUN</dt><dd>One agent doing one job: a real model call with real tools, a real timer, and a real cost line in the ledger.</dd>
-  <dt>DELIVERY</dt><dd>What a run produced &mdash; a file, a report, a reply. Lands in the OUTBOX or in COMMS for you to read and rate.</dd>
+  <dt>DELIVERY</dt><dd>What a run produced &mdash; a file, a report, a reply. Lands in the OUTBOX or in CHAT for you to read and rate.</dd>
   <dt>RATE THE WORK</dt><dd>The beat after any run that did real work: <b>&#9650; nailed it</b> mints XP; <b>&#9670; close</b> and <b>&#9660; missed</b> are noted with no XP and no penalty.</dd>
   <dt>RECIPE <span class="app">WORK &rsaquo; RECIPES</span></dt><dd>WHAT to run: a ready-made job with a small form. 101 built in; save your own.</dd>
   <dt>ROUTINE <span class="app">WORK &rsaquo; AUTOMATION</span></dt><dd>WHEN it runs: a job on a schedule. Drops in at the INBOX. Only fires while scheduling is enabled.</dd>
@@ -156,7 +156,7 @@
   <dt>INITIATIVE</dt><dd>Does it start work on its own? <b>WAIT</b> &middot; <b>SUGGEST</b> (default) &middot; <b>BUILD</b> &middot; <b>FREE</b>.</dd>
   <dt>REACH</dt><dd>How far an unattended action may go. <b>OBSERVE</b> (read only) &middot; <b>SANDBOX</b> (default; nothing leaves the machine) &middot; <b>SEND &amp; PUBLISH</b>.</dd>
   <dt>PACE / LEASH</dt><dd>How many unattended jobs per day: LIGHT 1, STANDARD 3 (default), BUSY 6, MAX 12.</dd>
-  <dt>MORNING REPORT</dt><dd>What COMMS prints when you return: what fired, what was skipped and why, drafts to review. Every line maps to a real record.</dd>
+  <dt>MORNING REPORT</dt><dd>What CHAT prints when you return: what fired, what was skipped and why, drafts to review. Every line maps to a real record.</dd>
   <dt>DECISION LEDGER <span class="app">RECENT DECISIONS</span></dt><dd>An append-only trail of every autonomous fire, skip, and defer with the gate that decided it.</dd>
   <dt>BUDGET</dt><dd>Hard USD caps &mdash; per run, per agent, per day, global &mdash; enforced against the real ledger, on top of each line&rsquo;s own budget.</dd>
 </dl>

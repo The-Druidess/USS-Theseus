@@ -17,6 +17,9 @@ const ui = read('frontend/app/stationui.js');
 const chat = read('frontend/app/chat.js');
 const world = read('frontend/app/world.js');
 const app = read('frontend/app/app.js');
+const index = read('frontend/index.html');
+const demo = read('frontend/agent-station-demo.html');
+const navdock = read('frontend/app/navdock.js');
 
 /* ---- the core, executed ---- */
 const from = ui.indexOf('  function notifyPrefOf(category) {');
@@ -75,6 +78,21 @@ A.ok(/NEEDS YOU/.test(win) && /isWaiting/.test(win), 'the window leads with NEED
 A.ok(/nf-door/.test(win) && /openNotif\(n\)/.test(win), 'an entry with a destination is clickable and goes there');
 A.ok(/pruneLegacyNotifs\(\)/.test(win), 'pre-10-02 toast-shaped history is cleared out');
 A.ok(/function badges\(\)[\s\S]{0,200}isWaiting\(x\) \|\| !x\.read/.test(win), 'the badge counts everyone waiting on you + anything new');
+
+/* ---- notification door: standalone bell beside SYSTEM, with its own live badge ---- */
+const systemStart = index.indexOf('<div class="bb-group" data-group="system">');
+const systemEnd = index.indexOf('<!-- WIDGET RAIL', systemStart);
+const systemMarkup = index.slice(systemStart, systemEnd);
+const menuStart = systemMarkup.indexOf('<div class="bb-menu"');
+const menuEnd = systemMarkup.indexOf('</div>', menuStart);
+A.ok(systemStart >= 0 && systemEnd > systemStart && menuStart >= 0 && menuEnd > menuStart, 'system dock markup is present');
+A.ok(!systemMarkup.slice(menuStart, menuEnd).includes('data-term="notifs"'), 'notifications are no longer a SYSTEM menu item');
+A.ok(/<\/div>\s*<button id="bb-notifications" class="bb bb-grp notification-bell" data-term="notifs"/.test(systemMarkup), 'the accessible bell sits beside SYSTEM and keeps the existing term key');
+A.ok(/id="bb-notifications"[\s\S]*aria-label="Notifications"[\s\S]*<svg[\s\S]*id="nf-badge"/.test(systemMarkup), 'the bell exposes an accessible name, icon, and its own live count');
+const demoSystemStart = demo.indexOf('data-group="system"');
+const demoSystemEnd = demo.indexOf('<!-- WIDGET RAIL', demoSystemStart);
+A.ok(/data-group="system"[\s\S]*<\/div>\s*<button id="bb-notifications"/.test(demo.slice(demoSystemStart, demoSystemEnd)), 'the standalone demo has the same bell placement');
+A.ok(/function navStops\(\)[\s\S]{0,260}notificationBell/.test(navdock), 'keyboard dock navigation includes the adjacent notification bell');
 
 /* ---- the call sites that matter carry a kind and a door ---- */
 A.ok(/needs approval to ' \+ actionPhrase\(p\)[^\n]*kind: 'needs', go: \{ ws: ws\.id \}, key: 'needs:' \+ ws\.id/.test(chat), 'an approval (open session) is a NEEDS YOU door to its session');

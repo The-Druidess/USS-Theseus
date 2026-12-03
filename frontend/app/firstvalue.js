@@ -159,7 +159,7 @@
         const launched = await ctx.onLaunch(built.recipe, built.values, { source: built.source, root: built.root });
         if (launched !== true) throw new Error('The task did not start. Check the model connection and whether the agent is busy, then retry.');
         retain = false; clearDraft();
-        status('Request sent. Follow the run and review its result in COMMS.');
+        status('Request sent. Follow the run and review its result in chat.');
         if (ctx.onOpenWork) ctx.onOpenWork();
       } catch (e) { status(e.message || 'The task did not start. Your input is still here.'); }
       finally { loading = false; if (alive) q('.fv-run').disabled = false; }

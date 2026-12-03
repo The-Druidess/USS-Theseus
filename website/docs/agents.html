@@ -130,7 +130,7 @@ and appends to the same durable record, so nothing is silently lost. You watch t
 work on the station floor; a lit desk is a live worker, not a decoration.</p>
 
 <h2 id="live-voice-talking-to-the-station">Live Voice — talking to the station</h2>
-<p>You can put COMMS down and just talk. Hands-free <b>Live Voice</b> listens, transcribes, runs
+<p>You can put chat down and just talk. Hands-free <b>Live Voice</b> listens, transcribes, runs
 the work, and speaks the answer back, using a speech engine <b>built into the app</b> — Whisper
 for listening, Kokoro for speaking, both on your CPU.</p>
 <p>It deliberately does <b>not</b> use a vendor's realtime voice API, even where one is
@@ -142,8 +142,8 @@ never leaves the machine. The first session may download the open model weights 
 listening is offline; speaking is offline while Kokoro is available and otherwise may use the keyless
 Microsoft Edge Read Aloud fallback for answer text.</p>
 
-<h2 id="comms">COMMS</h2>
-<p>The COMMS window is command: talk to any agent, stream its work live, approve consequential
+<h2 id="comms">CHAT</h2>
+<p>The chat window is command: talk to any agent, stream its work live, approve consequential
 actions, and answer the (rare, bounded) clarifying question before a big task commits. When an
 agent needs a decision it asks once with concrete choices — it can't ask and quietly mutate
 things at the same time; the harness blocks write tools until the question is settled.</p>

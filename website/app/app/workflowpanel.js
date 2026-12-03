@@ -716,7 +716,7 @@ const WorkflowPanel = (() => {
       + '<div class="row"><span class="lab">TO</span><span class="val ro" data-live="to">→ <b>' + esc(cr.to) + '</b></span></div></div>'
       + '<p class="wf-help wf-adds">' + addsOnTopHTML(p) + '</p>'
       + '<p class="wf-help dim">HANDS OFF is added as <i>' + esc((typeof Pipeline !== 'undefined' && Pipeline.HANDS_LEAD) || "When you're done, hand off: ") + '…</i></p>'
-      + (f && f.order.length > 1 ? '<p class="wf-help dim">A direct COMMS message to this agent runs only this step. The whole line runs from its INBOX: send it a job there, or let a schedule or channel start it.</p>' : '')
+      + (f && f.order.length > 1 ? '<p class="wf-help dim">A direct chat message to this agent runs only this step. The whole line runs from its INBOX: send it a job there, or let a schedule or channel start it.</p>' : '')
       + '</section>' + shapeHTML(p) + tr.html;
     wireEdits(body);
     $$('[data-role]').forEach(b => b.onclick = () => {
@@ -836,8 +836,8 @@ const WorkflowPanel = (() => {
         if (!WL().isLive(s) || (s.single && s.state !== 'running')) return resolve(s);
         // the panel closed: stop polling (a closed panel must not keep asking the sidecar for ~14 minutes). The run itself
         // is real and carries on — its result lands in COMMS and the run history (sweep 2026-09-25)
-        if (!el) return reject(new Error('the panel was closed while this step ran — it kept running; its result is in COMMS'));
-        if (++n > 1200) return reject(new Error('the step is still running — check COMMS'));
+        if (!el) return reject(new Error('the panel was closed while this step ran — it kept running; its result is in chat'));
+        if (++n > 1200) return reject(new Error('the step is still running — check chat'));
         setTimeout(() => api('/api/routing/steptest/' + encodeURIComponent(s.id)).then(r => tick(r.j && r.j.session)).catch(reject), 700);
       };
       tick(sess);
@@ -903,7 +903,7 @@ const WorkflowPanel = (() => {
       + esc(S.testJob[S.lineKey] || (routines.find(r => r.startsLine) || {}).prompt || '') + '</textarea>'
       + '<div data-live="send">' + sendDynHTML(f) + '</div></section>';
     body.innerHTML = sendHTML + '<section class="wf-sec"><h3>Or start it automatically</h3>'
-      + '<p class="wf-help">Any of these runs the <b>whole line</b> by itself. A direct COMMS message only runs the agent you message.</p>'
+      + '<p class="wf-help">Any of these runs the <b>whole line</b> by itself. A direct chat message only runs the agent you message.</p>'
       + startHead('A schedule', !S.cron ? 'reading…' : routines.length ? '' : 'none yet', 'rt',
         '<button type="button" class="bb sm' + (S.trgOpen ? ' active' : '') + '" id="trg-new" aria-expanded="' + S.trgOpen + '" aria-controls="trg-form">⊕ ADD A SCHEDULE</button><button type="button" class="bb sm" id="trg-auto">MANAGE</button>')
       + '<div class="trg-list" id="wf-routines">' + rtRows + '</div>'

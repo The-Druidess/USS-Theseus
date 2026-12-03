@@ -26,6 +26,8 @@
       'TACTICAL OFFICER': 'chief-security',
       WORF: 'chief-security',
       'CHIEF COMM OFFICER': 'chief-comm',
+      'CHIEF COMMS OFFICER': 'chief-comm',
+      'CHIEF COMMUNICATIONS OFFICER': 'chief-comm',
       'CHIEF-COMM': 'chief-comm',
       'COMMS OFFICER': 'chief-comm',
       SEVEN: 'chief-comm',

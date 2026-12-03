@@ -48,7 +48,7 @@
 
     // 1) a waiting idea — the single most actionable thing (only ever open).
     if (input.pendingIdea) {
-      open.push({ id: 'idea', kind: 'idea', title: 'An idea is waiting', desc: 'your agent has a tailored build in mind — finish a task and it’ll offer it in COMMS.', reward: 'a real, working build', status: 'open' });
+      open.push({ id: 'idea', kind: 'idea', title: 'An idea is waiting', desc: 'your agent has a tailored build in mind — finish a task and it’ll offer it in chat.', reward: 'a real, working build', status: 'open' });
     }
 
     // 1-ledger) HARNESS LEDGER quests (QUEST V2 §C) — the sidecar-owned, agent-aware quest ledger

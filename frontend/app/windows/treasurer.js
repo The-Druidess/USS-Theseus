@@ -71,7 +71,7 @@ const TreasurerPortal = (() => {
     if (!a || a.id !== avatarId) throw new Error('Could not create the Treasurer adviser with the reserved identity.');
     StationUI.setCrewPortals([]);
     World.setSkin(a.id, a.skin);
-    if (await App.configSynced() === false) throw new Error('Treasurer exists locally but the server roster sync failed. Retry saving before using COMMS.');
+    if (await App.configSynced() === false) throw new Error('Treasurer exists locally but the server roster sync failed. Retry saving before using chat.');
     return a;
   }
   function enforcementText() {
@@ -130,7 +130,7 @@ const TreasurerPortal = (() => {
   function dossierHTML(a, record = false) {
     if (!a || !isPortal(a.id)) return '';
     return '<div class="cf-card"><h4>LIVE TREASURY ENFORCEMENT</h4>' +
-      '<p>The local AI adviser answers treasury COMMS. Financial filtering runs in the server even when the adviser is idle, offline, or removed.</p>' +
+      '<p>The local AI adviser answers treasury chats. Financial filtering runs in the server even when the adviser is idle, offline, or removed.</p>' +
       '<pre class="set-about" data-treasury-live style="white-space:pre-wrap"></pre>' +
       '<button type="button" class="bb xs" data-treasury-controls>FINANCE CONTROLS</button>' +
       (record ? '<h4>RECENT FINANCIAL GATE DECISIONS</h4><p>Latest 100 interception events. Earlier counters persist; this is not a complete business ledger.</p><pre class="set-about" data-treasury-record style="white-space:pre-wrap"></pre>' : '') + '</div>';
@@ -199,7 +199,7 @@ const TreasurerPortal = (() => {
   function build(body) {
     body.innerHTML =
       '<p class="set-about"><b>TREASURER - FINANCE PORTAL</b><br>' +
-      'Independent deterministic controls. The Treasurer AI adviser has a separate dossier and COMMS; this panel makes no model calls.</p>' +
+      'Independent deterministic controls. The Treasurer AI adviser has a separate dossier and chat; this panel makes no model calls.</p>' +
       '<h4 data-finance-policy>FINANCE POLICY - CHECKING ENFORCEMENT</h4>' +
       '<p>Combined station totals in USD: <b>$50 per calendar day</b>, <b>$500 per Monday-Sunday week</b>, ' +
       '<b>$1,000 per calendar month</b>. Timezone: <b>America/Phoenix</b>. All three periods apply together.</p>' +

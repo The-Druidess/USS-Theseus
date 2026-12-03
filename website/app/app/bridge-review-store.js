@@ -234,13 +234,13 @@
   }
   function claimDispatch(id, workstreamId) {
     const streamId = cleanText(workstreamId, 100);
-    if (!streamId) return { ok: false, error: 'A COMMS workstream is required to dispatch this approval.' };
+    if (!streamId) return { ok: false, error: 'A chat workstream is required to dispatch this approval.' };
     const next = clone(state), row = next.items.find(entry => entry.id === id);
     if (!row || row.status !== 'open' || !row.approval || row.approval.scope !== row.recommendation) {
       return { ok: false, error: 'Approve the exact open recommendation before dispatch.' };
     }
     if (row.dispatchAttemptedAt || row.dispatchedAt) {
-      return { ok: false, error: 'A dispatch was already attempted for this one-time approval. Check COMMS before taking further action.' };
+      return { ok: false, error: 'A dispatch was already attempted for this one-time approval. Check the chat before taking further action.' };
     }
     row.dispatchAttemptedAt = Date.now();
     row.workstreamId = streamId;
@@ -257,7 +257,7 @@
   }
   function markDispatched(id, workstreamId) {
     const streamId = cleanText(workstreamId, 100);
-    if (!streamId) return { ok: false, error: 'A COMMS workstream is required to record dispatch.' };
+    if (!streamId) return { ok: false, error: 'A chat workstream is required to record dispatch.' };
     const next = clone(state), row = next.items.find(entry => entry.id === id);
     if (!row || row.status !== 'open' || !row.approval || row.approval.scope !== row.recommendation ||
         !row.dispatchAttemptedAt || row.workstreamId !== streamId) {

@@ -184,7 +184,7 @@ const Widgets = (() => {
   }
 
   function commsReadout(approvals) {
-    if (typeof Channels === 'undefined') return { val: null, sub: 'waiting for COMMS' };
+    if (typeof Channels === 'undefined') return { val: null, sub: 'waiting for chat' };
     const ids = Channels.busyIds();
     const confirmed = ids.filter(id => Channels.runIdOf(id));
     const n = approvals ? Channels.pendingIds().length : confirmed.length;
@@ -199,7 +199,7 @@ const Widgets = (() => {
       lbl: 'CREW', tip: 'Agents in your current station roster, including the overseer.',
       paint() { return { val: typeof App !== 'undefined' && App.crewCount ? String(App.crewCount()) : null, sub: 'station roster' }; }
     },
-    active: { stats: true, lbl: 'ACTIVE COMMS', tip: 'Confirmed running conversations in COMMS. Connecting requests are shown separately; background jobs are not included.', paint: () => commsReadout(false) },
+    active: { stats: true, lbl: 'ACTIVE CHATS', tip: 'Confirmed running conversations in chat. Connecting requests are shown separately; background jobs are not included.', paint: () => commsReadout(false) },
     approvals: { lbl: 'NEEDS YOU', action: 'Review waiting conversation', tip: 'Conversations waiting for your approval or answer. Use the arrow to open the first waiting conversation.', paint: () => ({ ...commsReadout(true), tone: typeof Channels !== 'undefined' && Channels.pendingIds().length ? 'warn' : null }) },
     next: { lbl: 'NEXT ROUTINE', action: 'Open scheduled routines', tip: 'The next enabled routine on the scheduler. Use the arrow to view or change your schedule. A due time does not mean the job has started.', paint: () => nextRoutine(cron, Date.now()) },
     runs24: {

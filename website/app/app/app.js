@@ -41,7 +41,7 @@ const App = (() => {
     const pill = el('status-pill');
     if (pill) { if (pill.textContent !== 'CONNECTING') pill.textContent = 'CONNECTING'; if (pill.className !== 'standby') pill.className = 'standby'; }
     const empty = document.querySelector('.cmsg-empty-line');
-    if (empty && empty.textContent !== 'COMMS connecting…') empty.textContent = 'COMMS connecting…';
+    if (empty && empty.textContent !== 'CHAT connecting…') empty.textContent = 'CHAT connecting…';
     const sig = el('sig'), bars = sig && sig.querySelector('b');
     if (sig && bars) { sig.classList.remove('down'); sig.classList.add('standby'); if (sig.childNodes[0].nodeValue !== 'CONNECTING ') sig.childNodes[0].nodeValue = 'CONNECTING '; if (bars.textContent !== '▃▃▃▃') bars.textContent = '▃▃▃▃'; }
     // Do not let our own corrective mutations recursively re-enter the observer and starve the
@@ -54,7 +54,7 @@ const App = (() => {
     const pill = el('status-pill');
     if (pill) { pill.textContent = 'LINK DOWN'; pill.className = 'down'; }
     const empty = document.querySelector('.cmsg-empty-line');
-    if (empty) empty.textContent = 'COMMS unavailable — reconnecting to the station.';
+    if (empty) empty.textContent = 'CHAT unavailable — reconnecting to the station.';
     const sig = el('sig'), bars = sig && sig.querySelector('b');
     if (sig && bars) { sig.classList.remove('standby'); sig.classList.add('down'); sig.childNodes[0].nodeValue = 'LINK DOWN '; bars.textContent = '▁▁▁▁'; }
   }
@@ -251,7 +251,7 @@ const App = (() => {
       + 'Commander assigns a TASK, use the tools you actually have to do the real work and report what you find. If a job '
       + 'needs a tool you have not been granted yet, say so plainly and tell the Commander what to place — never pretend a '
       + 'reach you do not have, and never claim a tool is missing when it is in your room. When you are just chatting out '
-      + 'loud, keep replies short and easy; when you are typing in the COMMS panel you can go into as much detail as the '
+      + 'loud, keep replies short and easy; when you are typing in the chat panel you can go into as much detail as the '
       + 'question deserves. Stay in character.';
     if (role === 'orchestrator') s += orchestratorClause();
     return s;
@@ -783,6 +783,51 @@ const App = (() => {
     }
     pushRoster();
     return persist();
+  }
+  let qDeploymentSyncTimer = null;
+  let qDeploymentSyncBusy = false;
+  let qDeploymentSyncWarned = false;
+  async function syncQDeployments() {
+    if (qDeploymentSyncBusy || typeof QTerminalStore === 'undefined') return;
+    qDeploymentSyncBusy = true;
+    try {
+      const response = await fetch('/api/q/deployments', { cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok || !result.ok || !result.active || !Array.isArray(result.requests)) throw new Error(result.error || 'Invalid deployment status.');
+      QTerminalStore.applyDeploymentOverlay(result.active);
+      const screen = el('screen-game');
+      if (!screen || !screen.classList.contains('active') || document.visibilityState === 'hidden') { qDeploymentSyncWarned = false; return; }
+      const pending = result.requests.find(row => row.status === 'applied' && row.announcement === 'pending');
+      if (!pending) { qDeploymentSyncWarned = false; return; }
+      if (typeof Workstreams === 'undefined' || !Workstreams.adopt ||
+          typeof CloudSave === 'undefined' || !CloudSave.flushForUpdate) throw new Error('The COMMS announcement queue is unavailable.');
+      const officer = liveAgents().find(a => a && a.id === pending.officerId);
+      if (!officer || typeof CrewHierarchy === 'undefined' || CrewHierarchy.canonicalRole(officer.name) !== 'chief-comm' ||
+          !QTerminalStore.authorityFor(officer).listed) throw new Error('Chief COMMS is unavailable for the queued announcement.');
+      const task = Workstreams.adopt({
+        id: 'q-announce-' + pending.id, agentId: pending.officerId, kind: 'task', lane: 'todo',
+        title: 'Announce directive: ' + (pending.title || pending.key),
+        history: [{ role: 'user', content: 'Q DIRECTIVE ANNOUNCEMENT ' + pending.id +
+          '\nThis approved directive is now active. Coordinate internal announcements to the appropriate StarNet audiences, ' +
+          'batching or pacing delivery to avoid bottlenecks. Do not post to external Slack channels.\n\n' +
+          pending.title + '\n' + pending.text, ts: pending.appliedAt }]
+      });
+      if (!task || task.agentId !== pending.officerId || task.kind !== 'task') throw new Error('The COMMS announcement task could not be queued.');
+      if (!persist() || !(await CloudSave.flushForUpdate()).ok) throw new Error('The COMMS announcement task could not be saved durably.');
+      const ack = await fetch('/api/q/deployments', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'announced', id: pending.id }) });
+      const acknowledged = await ack.json();
+      if (!ack.ok || !acknowledged.ok) throw new Error(acknowledged.error || 'Announcement queue acknowledgement failed.');
+      qDeploymentSyncWarned = false;
+      renderRail();
+      if (typeof StationUI !== 'undefined' && StationUI.notify) StationUI.notify('COMMS announcement task queued for ' + (pending.title || pending.key) + '.', 'gold');
+    } catch (error) {
+      if (!qDeploymentSyncWarned) {
+        console.warn('[q-deployment] synchronization failed:', error);
+        if (typeof StationUI !== 'undefined' && StationUI.notify) StationUI.notify('Q deployment synchronization unavailable: ' + error.message, 'warn');
+        qDeploymentSyncWarned = true;
+      }
+    } finally { qDeploymentSyncBusy = false; }
   }
   /* THE STATION DEFAULT IS THE OVERSEER'S WIRE (issue #24). Focusing an agent writes its model/provider/effort into
      the ONE global wire every COMMS run reads (Harness). A pinned agent brings its own wire; an agent with no pin
@@ -4021,6 +4066,10 @@ const App = (() => {
     if (typeof ModelDock !== 'undefined') ModelDock.init({ apply: applyQuickModel, identity: () => (agent && agent.id) || '', agentName: () => (agent && agent.name) || '' });
     syncChannels();   // if a Telegram bot auto-started from saved config, refresh it to THIS agent's live identity
     pushRoster();     // Stage 2: seed the sidecar with the live crew so the lead can delegate (no-op for a solo station)
+    if (!qDeploymentSyncTimer) {
+      syncQDeployments();
+      qDeploymentSyncTimer = setInterval(syncQDeployments, 30000);
+    }
     renderRail();
     el('ws-new').onclick = newWorkstream;
     wireRailSearch();
@@ -5071,7 +5120,7 @@ const App = (() => {
     let html = '';
     if (r.blessed) {
       if (!projScope || !(Projects.sameRoot && Projects.sameRoot(r.root, projScope))) html += item('open', 'Open project', '▸');
-      html += item('newsess', typeof ProjectHome !== 'undefined' ? 'Open project COMMS' : 'New session here', '▸');
+      html += item('newsess', typeof ProjectHome !== 'undefined' ? 'Open project chat' : 'New session here', '▸');
     }
     html += (r.blessed ? '<div class="ws-menu-sep"></div>' : '') + item('remove', r.blessed ? 'Remove (revoke trust)' : 'Forget (already revoked)', '✕', 'danger');
     menu.innerHTML = html;

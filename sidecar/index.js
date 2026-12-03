@@ -2808,7 +2808,8 @@ function slackAgentAuthority(agentId) {
     if (saved.status !== 'ok' && saved.status !== 'recovered') {
       return { ok: false, error: 'Slack clearance cannot be verified from the station save.' };
     }
-    return require('./channels/slack-clearance.js').authorizeSlackAgent(saved.doc, agentRoster, agentId);
+    const doc = { ...saved.doc, qTerminal: qDeploymentModule.overlay(saved.doc.qTerminal, qDeployments.read().active) };
+    return require('./channels/slack-clearance.js').authorizeSlackAgent(doc, agentRoster, agentId);
   } catch (e) {
     failNote('channels.slack.clearance', e);
     return { ok: false, error: 'Slack clearance could not be verified.' };
@@ -10353,6 +10354,37 @@ function channelPersona(label) {
 }
 const genericChannels = Object.create(null);   // id -> { adapter, hub } when connected
 const genericStatus = Object.create(null);     // id -> { connected, state, detail } (HTTP status truth)
+const qDeploymentModule = require('./q-deployments.js');
+const qDeploymentStore = makeDurableJsonStore({
+  fs, path, fileFor: () => path.join(WORKSPACES, 'q-directive-deployments.json'),
+  writeDurable: writeFileDurable
+});
+const qDeployments = qDeploymentModule.makeQDeployments({
+  store: qDeploymentStore,
+  canApply: () => !updateHolding() && !workspaceDegraded,
+  finance: (title, text) => {
+    if (updateHolding() || workspaceDegraded) throw new Error('Workspace is not writable.');
+    return financeDirectiveStore.activate(title, text);
+  },
+  changed: ids => sse.broadcast('q.directive.deployed', { ids }),
+  approve: async (row, signal) => {
+    const slack = genericChannels.slack;
+    if (!slack || !genericStatus.slack || !genericStatus.slack.connected) return 'deny';
+    const decision = await slack.hub.requestCommanderApproval({
+      agentId: 'agent', runId: 'q-directive-' + row.id, signal,
+      call: { name: 'q.directive.deploy', args: { requestId: row.id, mode: row.mode, key: row.key, title: row.title, text: row.text, officerId: row.officerId } },
+      tool: { scope: 'write' }
+    });
+    if (!decision || decision.decision !== 'once' || !decision.isValid()) return 'deny';
+    qCommsAuthority(row.officerId);
+    return decision;
+  }
+});
+Promise.resolve(qDeployments.recover()).catch(error => console.error('[q-deployment] recovery failed:', error.message));
+const qDeploymentTimer = setInterval(() => {
+  qDeployments.tick().catch(error => console.error('[q-deployment] scheduler failed:', error.message));
+}, 30000);
+if (qDeploymentTimer.unref) qDeploymentTimer.unref();
 const retiredSlackHubs = new Set();
 for (const id of GENERIC_CHANNEL_IDS) genericStatus[id] = { connected: false, state: 'down', detail: '' };
 const slackHalt = require('./channels/slack-halt.js').makeSlackHalt({
@@ -11318,6 +11350,8 @@ const ROUTES = [
   { m: 'GET', exact: '/api/finance/strict', h: (req, res) => respondJson(res, 200, strictFinance.status(ledger, Date.now())) },
   { m: 'GET', exact: '/api/finance/directive', h: handleFinanceDirectiveGet },
   { m: 'POST', exact: '/api/finance/directive', h: handleFinanceDirectiveActivation },
+  { m: 'GET', exact: '/api/q/deployments', h: handleQDeployments },
+  { m: 'POST', exact: '/api/q/deployments', h: handleQDeployments },
   { m: 'GET', qsplit: '/api/credits', h: handleCredits },   // 404s (no surface) unless managed credits are configured
   { m: 'GET', qsplit: '/api/credits/linkable', h: handleCreditsLinkable },   // {available} — is device linking offered (STARNET_CLOUD_URL set + not already configured)?
   { m: 'POST', exact: '/api/credits/link/start', h: handleCreditsLinkStart },   // begin a pairing: returns a STAR-XXXX code + verifyUrl
@@ -18820,6 +18854,28 @@ async function runOnceCore(o) {
   if (o.streamId) runStartExtra.streamId = String(o.streamId);
   const runStartedAt = Date.now();
   let system = rawSystem;
+  if (!o.internal && !o.outputOnly) {
+    const active = qDeployments.read().active;
+    if (Object.keys(active).length) {
+      const saved = saveStore.loadState('agent');
+      if ((saved.status !== 'ok' && saved.status !== 'recovered') || !saved.doc || !saved.doc.qTerminal) {
+        throw new Error('Cannot apply active Q directives: station save is unavailable.');
+      }
+      const q = require('../frontend/app/qterminal.js');
+      const ident = agentRoster.get(String(agentId)) || { id: agentId, name: agentId };
+      const clause = q.promptClause({ id: agentId, name: ident.name }, qDeploymentModule.overlay(saved.doc.qTerminal, active));
+      const start = '\n\nDIRECTIVE LANGUAGE: PD = Prime Directive; SD = Security Directive; OD = Operating Directive; F = Finance.';
+      const end = 'Do not claim that the Commander has seen or answered an item until they actually respond.';
+      const original = String(system || '');
+      const at = original.indexOf(start);
+      if (at >= 0) {
+        const finish = original.indexOf(end, at);
+        if (finish < 0 || original.indexOf(start, at + start.length) >= 0 ||
+            original.indexOf(end, finish + end.length) >= 0) throw new Error('Cannot safely replace the cached Q directive prompt.');
+        system = original.slice(0, at) + clause + original.slice(finish + end.length);
+      } else system = original + clause;
+    }
+  }
   if (!o.internal && !o.outputOnly) system = String(system || '') + financeDirectiveContext(financeDirectiveStore.read());
   if (!o.internal && !o.outputOnly && !String(system || '').includes(DIRECTIVE_LANGUAGE)) {
     system = String(system || '') + '\n\n' + DIRECTIVE_LANGUAGE;
@@ -22556,6 +22612,67 @@ function handleFinanceDirectiveGet(req, res) {
   catch (error) {
     console.error('[finance-directive] Cannot read active directive:', error.message);
     return respondJson(res, 503, { ok: false, error: 'Active finance directive storage is unavailable or invalid.' });
+  }
+}
+
+function qCommsAuthority(id) {
+  const saved = saveStore.loadState('agent');
+  if ((saved.status !== 'ok' && saved.status !== 'recovered') || !saved.doc || !saved.doc.qTerminal) {
+    throw new Error('Chief COMMS identity cannot be verified from the station save.');
+  }
+  const doc = { ...saved.doc, qTerminal: qDeploymentModule.overlay(saved.doc.qTerminal, qDeployments.read().active) };
+  const authority = require('./channels/slack-clearance.js').authorizeSlackAgent(doc, agentRoster, id);
+  if (!authority.ok || authority.role !== 'chief-comm') throw new Error('A unique, active Chief COMMS Officer is required.');
+  return doc;
+}
+
+async function handleQDeployments(req, res) {
+  try {
+    if (req.method === 'GET') return respondJson(res, 200, { ok: true, ...qDeployments.read() });
+    if (workspaceDegraded || updateHolding()) throw new Error('The workspace is not available for directive changes.');
+    const body = JSON.parse(await readBody(req, 1 << 16, res));
+    if (!body || typeof body !== 'object') throw new Error('Invalid directive request.');
+    let row;
+    if (body.action === 'create') {
+      const doc = qCommsAuthority(String(body.officerId || ''));
+      const draft = doc.qTerminal.drafts && doc.qTerminal.drafts[body.key];
+      if (!draft || draft.title !== String(body.title || '').trim() || draft.text !== String(body.text || '').trim()) {
+        throw new Error('The saved draft does not match the requested directive.');
+      }
+      row = await qDeployments.create(body);
+    } else if (body.action === 'cancel') {
+      row = await qDeployments.cancel(String(body.id || ''));
+    } else if (body.action === 'reviewed') {
+      if (body.confirm !== true) throw new Error('Confirm that you reviewed the COMMS response.');
+      const request = qDeployments.read().requests.find(item => item.id === body.id);
+      if (!request || request.status !== 'review') throw new Error('Request is not awaiting COMMS review.');
+      const doc = qCommsAuthority(request.officerId);
+      const marker = 'Q DIRECTIVE REVIEW ' + request.id;
+      const expected = marker + '\nReview this proposed directive for Q. Do not deploy it or announce it yet.\nTitle: ' +
+        request.title + '\n\n' + request.text;
+      const reviewed = (Array.isArray(doc.workstreams) ? doc.workstreams : []).some(ws => {
+        if (!ws || ws.agentId !== request.officerId || ws.conversationMode === 'group' || !Array.isArray(ws.history)) return false;
+        return ws.history.some((item, index) => {
+          if (!item || item.role !== 'user' || item.content !== expected) return false;
+          const reply = ws.history.slice(index + 1).find(next => next && (next.role === 'assistant' || next.role === 'user'));
+          return !!(reply && reply.role === 'assistant' && !reply.error && !reply.stopped && typeof reply.content === 'string' && reply.content.trim());
+        });
+      });
+      if (!reviewed) throw new Error('No completed COMMS response was found for this request. Wait for the officer and sync the station save.');
+      row = await qDeployments.requestApproval(request.id);
+    } else if (body.action === 'announced') {
+      const request = qDeployments.read().requests.find(item => item.id === body.id);
+      if (!request) throw new Error('Deployment request was not found.');
+      const doc = qCommsAuthority(request.officerId);
+      const task = (doc.workstreams || []).find(ws => ws && ws.id === 'q-announce-' + request.id &&
+        ws.kind === 'task' && ws.agentId === request.officerId);
+      if (!task) throw new Error('The COMMS announcement task is not durably saved.');
+      row = await qDeployments.announced(request.id);
+    } else throw new Error('Unknown directive action.');
+    return respondJson(res, 200, { ok: true, request: row });
+  } catch (error) {
+    console.warn('[q-deployment]', error.message);
+    if (!res.headersSent) return respondJson(res, 400, { ok: false, error: error.message || 'Directive request failed.' });
   }
 }
 

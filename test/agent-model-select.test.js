@@ -10,7 +10,7 @@ const A = require('./_assert.js');
 const QTerminalStore = require('../frontend/app/qterminal.js');
 const fs = require('fs'); const path = require('path');
 const app = (f) => fs.readFileSync(path.join(__dirname, '..', 'frontend', 'app', f), 'utf8');
-const appjs = app('app.js'), ui = app('stationui.js'), mkt = app('marketplace.js'), dock = app('modeldock.js'), world = app('world.js'), chat = app('chat.js');
+const appjs = app('app.js'), ui = app('stationui.js'), mkt = app('marketplace.js'), dock = app('modeldock.js'), world = app('world.js'), chat = app('chat.js'), projectHome = app('project-home.js'), crewHierarchy = app('crew-hierarchy.js');
 const html = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'index.html'), 'utf8');
 const ModelDock = require('../frontend/app/modeldock.js');
 
@@ -130,6 +130,9 @@ A.ok(/usePicker \? \(pick\.effort/.test(ui), 'effort is only persisted for the P
 
 // ---- COMMS AGENT SELECTOR: the top of the chat window picks which roster agent is on the line ----
 // The header markup exists (a native <select> + a truthful model readout), filled from the LIVE roster.
+A.ok(/<span id="comms-title">CHAT<\/span>/.test(html), 'the conversation panel is labeled CHAT');
+A.ok(/getElementById\('comms-title'\)\.textContent = 'CHAT'/.test(projectHome), 'the project session header also uses CHAT');
+A.ok(/'COMMS OFFICER': 'chief-comm'/.test(crewHierarchy), 'COMMS remains the Chief Communications Officer role');
 A.ok(/id="comms-agent-select"/.test(html), 'index.html has the COMMS agent selector');
 A.ok(/id="comms-agent-model"/.test(html), 'index.html has the COMMS agent model readout');
 // chat.js fills the selector + model text from App.agents() (never hardcoded) and reflects the active stream's agent.

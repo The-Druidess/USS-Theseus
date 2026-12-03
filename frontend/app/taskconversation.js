@@ -57,7 +57,7 @@ const TaskConversation = (() => {
       busy=true;feedback.textContent='Sending…';refresh();
       try {
         const accepted=await send(text);
-        if(accepted===false)throw Error('This question is no longer waiting. Your text is kept here; send it in COMMS to continue.');
+        if(accepted===false)throw Error('This question is no longer waiting. Your text is kept here; send it in chat to continue.');
         done=true;feedback.textContent='Context sent';
         label.remove();options.remove();actions.remove();
         card.classList.add('tc-answered');card.setAttribute('aria-label','Shared task context');

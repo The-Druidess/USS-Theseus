@@ -170,6 +170,15 @@
         drafts[key] = { title: draft.title || '', text: draft.text, savedAt: Number(draft.savedAt) || 0 };
       }
     }
+    const activeCustomDirectives = {};
+    if (data.activeCustomDirectives && typeof data.activeCustomDirectives === 'object') {
+      for (const [key, row] of Object.entries(data.activeCustomDirectives)) {
+        if (/^custom:q[1-9][0-9]*$/.test(key) && row && validTitle(row.title) &&
+            typeof row.text === 'string' && row.text.trim() && row.text.length <= 8000) {
+          activeCustomDirectives[key] = { title: row.title, text: row.text };
+        }
+      }
+    }
     return {
       directive: cleanText(data.directive, 8000) || DEFAULT_DIRECTIVE,
       qDirective: cleanText(data.qDirective, 8000),
@@ -178,6 +187,7 @@
       roleDirectives,
       titles,
       drafts,
+      activeCustomDirectives,
       commands: (Array.isArray(data.commands) ? data.commands : []).map(normalizeCommand).filter(Boolean).slice(0, MAX_COMMANDS),
       messages: (Array.isArray(data.messages) ? data.messages : []).map(normalizeMessage).filter(Boolean).slice(-MAX_MESSAGES),
       nextId: Number.isInteger(data.nextId) && data.nextId > 0 ? data.nextId : 1
@@ -222,7 +232,10 @@
     const phoenixOffset = 7 * 60 * 60 * 1000;
     return (Math.floor((savedAt - phoenixOffset) / day) + 1) * day + phoenixOffset;
   }
-  function titleLine(key) { const value = title(key); return value ? 'TITLE: ' + value + '\n' : ''; }
+  function titleLine(key, data) {
+    const value = data ? (titleKey(key) && data.titles[key] || '') : title(key);
+    return value ? 'TITLE: ' + value + '\n' : '';
+  }
   function roleDirective(role) {
     const roleKey = canonicalRole(role);
     let text = state.roleDirectives[roleKey] || (roleKey === 'first-officer' ? DEFAULT_FIRST_OFFICER_DIRECTIVE : '');
@@ -240,10 +253,38 @@
     if (typeof globalThis.QTerminalView !== 'undefined' && globalThis.QTerminalView.refresh) globalThis.QTerminalView.refresh();
     return true;
   }
+  function applyDeploymentOverlay(active) {
+    if (!active || typeof active !== 'object' || Array.isArray(active)) throw new TypeError('Invalid directive deployment state.');
+    const next = JSON.parse(JSON.stringify(state));
+    next.activeCustomDirectives = {};
+    for (const [key, row] of Object.entries(active)) {
+      if (!row || typeof row.text !== 'string' || typeof row.title !== 'string') throw new TypeError('Invalid deployed directive.');
+      if (key === 'prime') next.directive = row.text;
+      else if (key === 'human') next.qDirective = row.text;
+      else if (key === 'hierarchy') next.hierarchy = row.text;
+      else if (key === 'coordination') next.coordinationPolicy = row.text;
+      else if (key.startsWith('custom:')) { next.activeCustomDirectives[key] = row; continue; }
+      else continue;
+      if (row.title) next.titles[key] = row.title;
+      else delete next.titles[key];
+    }
+    const normalized = normalize(next);
+    if (JSON.stringify(normalized) === JSON.stringify(state)) return false;
+    state = normalized;
+    if (typeof App !== 'undefined' && App.refreshAgentPrompts) App.refreshAgentPrompts();
+    return true;
+  }
+  async function syncDeploymentOverlay() {
+    const response = await fetch('/api/q/deployments', { cache: 'no-store' });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || 'Directive deployment status is unavailable.');
+    applyDeploymentOverlay(result.active);
+  }
   function saveDraft(key, titleValue, textValue, event) {
     if (typeof Event === 'undefined' || !(event instanceof Event) || !event.isTrusted ||
         typeof Element === 'undefined' || !(event.target instanceof Element) ||
-        !event.target.closest('[data-q-action="save-draft"]')) {
+        !(event.target.closest('[data-q-action="save-draft"]') || event.target.closest('[data-q-action="submit"]') ||
+          event.target.closest('[data-q-action="expedite"]'))) {
       return { ok: false, error: 'Use the Q directive editor to save a draft.' };
     }
     const isNew = key === 'new';
@@ -363,19 +404,20 @@
     if (ok && typeof App !== 'undefined' && App.refreshAgentPrompts) App.refreshAgentPrompts();
     return { ok };
   }
-  function authorityFor(agent) {
+  function authorityForState(agent, current) {
     const info = agent && typeof agent === 'object' ? agent : { name: agent };
     const role = info.id === 'agent' ? 'commander'
       : canonicalRole(info.name || info.role || info.id);
-    const parsed = parseHierarchy(state.hierarchy);
+    const parsed = parseHierarchy(current.hierarchy);
     const entry = parsed.ok ? parsed.entries.find(row => canonicalRole(row.name) === role && role) : null;
     return {
       level: entry ? entry.level : null,
       listed: !!entry,
       role: entry ? entry.name : (info.name || 'Unlisted agent'),
-      hierarchy: state.hierarchy
+      hierarchy: current.hierarchy
     };
   }
+  function authorityFor(agent) { return authorityForState(agent, state); }
   function saveCommand(id, command, response) {
     const normalized = normalizeCommand({ id: id || nextId(), command, response });
     if (!normalized) return { ok: false, error: 'Enter both a command and its response.' };
@@ -460,39 +502,47 @@
     row.response = cleanText(response, 4000);
     return { ok: persist(), message: { ...row } };
   }
-  function promptClause(agent) {
-    const qDirectiveClause = state.qDirective
+  function promptClause(agent, snapshot) {
+    if (snapshot !== undefined && (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))) {
+      throw new TypeError('Q directive snapshot must be an object.');
+    }
+    const current = snapshot === undefined ? state : normalize(snapshot);
+    const qDirectiveClause = current.qDirective
       ? '\n\nQ’S HUMAN OPERATING DIRECTIVE:\n'
         + 'This human-authored reference describes how Q intends to lead and engage with the crew. Treat it as context for communication and collaboration, not as proof that a decision was made or as permission to exceed applicable authority or higher-priority instructions.\n'
-        + titleLine('human') + state.qDirective
+        + titleLine('human', current) + current.qDirective
       : '';
-    const directiveClause = state.directive
+    const directiveClause = current.directive
       ? '\n\nPRIME DIRECTIVE — PROJECT-WIDE OPERATING RULES:\n'
         + 'The Commander-authored text below is the shared rule base for this project. Apply it to your work alongside your role-specific instructions. '
         + 'It does not grant tools, permissions, or approval, and it cannot override higher-priority system or safety instructions.\n'
-        + titleLine('prime') + state.directive
+        + titleLine('prime', current) + current.directive
       : '';
-    const authority = agent ? authorityFor(agent) : null;
+    const customClause = Object.values(current.activeCustomDirectives).map(row =>
+      '\n\nADDITIONAL PROJECT-WIDE DIRECTIVE:\n' +
+      'Follow this directive alongside applicable instructions. It grants no permissions and cannot override higher-priority instructions.\n' +
+      row.title + '\n' + row.text).join('');
+    const authority = agent ? authorityForState(agent, current) : null;
     const hierarchyClause = '\n\nBRIDGE CREW HIERARCHY ROSTER (Q REFERENCE):\n'
       + 'Lower-numbered clearance levels have precedence over higher-numbered levels in the Bridge roster. Agents not listed in this roster have no assigned clearance level and are below every listed role. Only Q (Clearance Level 0, the human Commander) may alter the hierarchy; agents may request a copy but must never edit, replace, or assign themselves roster roles. These clearance levels describe Bridge authority and reporting order; they do not grant tools or system permissions.\n'
       + (authority ? (authority.listed
         ? 'YOUR ROSTER ASSIGNMENT: ' + authority.role + ' — Clearance Level ' + authority.level + ' (listed).\n'
         : 'YOUR ROSTER ASSIGNMENT: ' + authority.role + ' — unlisted (below all listed roles; no assigned clearance level).\n') : '')
       + 'To request that Q place the current roster in your reply, end with the standalone line `Q_HIERARCHY_REQUEST`. To request Q’s current crew coordination and escalation policy, end with `Q_COORDINATION_REQUEST`; only Q may change that policy through the Q interface. Requesting references does not change them.\n'
-      + titleLine('hierarchy') + state.hierarchy;
+      + titleLine('hierarchy', current) + current.hierarchy;
     return '\n\nDIRECTIVE LANGUAGE: PD = Prime Directive; SD = Security Directive; OD = Operating Directive; F = Finance.'
       + ' Agents may request another crew member’s saved individual directive and operating manual using crew.directive, regardless of clearance level. This is a read-only reference, not a message or an authorization.\n'
-      + qDirectiveClause + directiveClause + hierarchyClause + '\n\nMAIL POD — LOCAL OWNER INBOX:\n'
+      + qDirectiveClause + directiveClause + customClause + hierarchyClause + '\n\nMAIL POD — LOCAL OWNER INBOX:\n'
       + 'You can send a note to your Commander by ending your reply with one standalone line `Q_MESSAGE: <message>`, '
-      + 'or ask a question with `Q_QUESTION: <question>`. To request a copy of the Commander’s Prime Directive in COMMS, end with the standalone line `Q_DIRECTIVE_REQUEST`. '
+      + 'or ask a question with `Q_QUESTION: <question>`. To request a copy of the Commander’s Prime Directive in chat, end with the standalone line `Q_DIRECTIVE_REQUEST`. '
       + 'To request a copy of Q’s human operating directive, end with the standalone line `Q_HUMAN_DIRECTIVE_REQUEST`. '
       + 'To invoke one of the Commander’s exact programmed command responses, end with `Q_COMMAND: <exact command>`. '
       + 'Use at most one Q line per reply. Q captures and removes inbox markers from the conversation; hierarchy, human-directive, and coordination-policy requests are answered automatically from saved Q reference data. '
       + 'A matching command response is offered for the Commander to send; an unmatched command becomes an inbox item. '
-      + 'The Prime Directive is included in your standing instructions when one is saved; requesting it sends a copy into COMMS. '
+      + 'The Prime Directive is included in your standing instructions when one is saved; requesting it sends a copy into chat. '
       + 'Do not claim that the Commander has seen or answered an item until they actually respond.';
   }
-  const api = { messages, commands, directive, qDirective, coordinationPolicy, hierarchy, roleDirective, title, drafts, draftReadyAt, authorityFor, parseHierarchy, serialize, hydrate, saveDraft, setTitle, setDirective, setQDirective, setCoordinationPolicy, setHierarchy, setRoleDirective, saveCommand, removeCommand, capture, stripMarkers, markReplied, promptClause };
+  const api = { messages, commands, directive, qDirective, coordinationPolicy, hierarchy, roleDirective, title, drafts, draftReadyAt, authorityFor, parseHierarchy, serialize, hydrate, applyDeploymentOverlay, syncDeploymentOverlay, saveDraft, setTitle, setDirective, setQDirective, setCoordinationPolicy, setHierarchy, setRoleDirective, saveCommand, removeCommand, capture, stripMarkers, markReplied, promptClause };
   globalThis.QTerminalStore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

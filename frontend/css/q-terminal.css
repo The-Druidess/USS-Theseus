@@ -18,6 +18,8 @@
 .q-textarea,.q-input { box-sizing:border-box; width:100%; border:1px solid rgba(114,220,151,.3); background:rgba(1,10,7,.8); color:var(--ink,#d8e3d5); padding:8px; font:14px 'VT323','Courier New',monospace; }
 .q-textarea { min-height:74px; resize:vertical; }
 .q-settings { display:grid; gap:9px; }
+.q-actions { display:flex; flex-wrap:nowrap; gap:8px; }
+.q-actions .bb { min-width:0; flex:1 1 0; }
 .q-command-list { display:grid; gap:8px; }
 .q-command-row { display:grid; grid-template-columns:minmax(120px,.8fr) minmax(170px,1.2fr) auto; align-items:end; gap:8px; padding:8px; border:1px solid rgba(114,220,151,.12); }
 .q-command-new { border-style:dashed; }

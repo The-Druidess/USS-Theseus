@@ -229,7 +229,7 @@
     let from, to;
     if (p.outbound) { from = dockId ? dockName(dockId) : (p.agentId ? agentName(p.agentId) : 'a bay'); to = box === 'slag' ? 'off the line (scrap)' : 'OUTBOX'; }
     else if (handoff) { from = p.fromDock ? dockName(p.fromDock) : (p.from ? agentName(p.from) : 'the upstream bay'); to = dockId ? dockName(dockId) : agentName(p.agentId); }
-    else { from = p.kind === 'directive' ? 'COMMS (direct order)' : 'INBOX'; to = dockId ? dockName(dockId) : agentName(p.agentId); }
+    else { from = p.kind === 'directive' ? 'CHAT (direct order)' : 'INBOX'; to = dockId ? dockName(dockId) : agentName(p.agentId); }
     rows.push(['ROUTE', from + ' ▸ ' + to]);
     let state = 'pending';
     const aid = (run && run.agentId) || (row && row.agentId) || p.agentId || null;

@@ -171,6 +171,16 @@ function boot(port, workspaces, attemptsLeft, extraEnv) {
     const tok = { 'X-StarNet-Token': apiToken };
     const tauriOrigin = 'http://tauri.localhost';
 
+    const qEmpty = await j('GET', '/api/q/deployments');
+    A.eq(qEmpty.status, 200, 'directive deployment status is available');
+    A.eq(qEmpty.body.requests.length, 0, 'new station has no directive deployments');
+    const qUnassigned = await j('POST', '/api/q/deployments', {
+      action: 'create', key: 'prime', title: 'A-01 Test', text: 'Test', mode: 'submit', officerId: 'unknown'
+    });
+    A.eq(qUnassigned.status, 400, 'directive deployment fails closed without verified COMMS');
+    const qUnreviewed = await j('POST', '/api/q/deployments', { action: 'reviewed', id: 'missing', confirm: true });
+    A.eq(qUnreviewed.status, 400, 'unknown review cannot request owner approval');
+
     const sessNoToken = await fetch(B + '/api/session', { method: 'POST', headers: { Origin: B } });
     A.eq(sessNoToken.status, 403, 'POST /api/session without X-StarNet-Token -> 403');
     const sess = await fetch(B + '/api/session', { method: 'POST', headers: Object.assign({ Origin: B }, tok) });

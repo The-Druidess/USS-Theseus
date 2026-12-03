@@ -38,7 +38,7 @@
       if (!w || w.archived || w.kind === 'task') continue;
       const title = w.title != null ? w.title : (w.id === gid ? 'General' : null);
       if (!title) continue;
-      out.push({ kind: 'session', ws: w.id, name: 'COMMS › ' + title, line: w.conversationMode === 'group' ? 'a group chat' : 'a conversation', hay: (title + ' comms session chat conversation').toLowerCase() });
+      out.push({ kind: 'session', ws: w.id, name: 'CHAT › ' + title, line: w.conversationMode === 'group' ? 'a group chat' : 'a conversation', hay: (title + ' chat session conversation').toLowerCase() });
     }
     return out;
   }
@@ -69,7 +69,7 @@
     const list = body.querySelector('.fnd-list');
     if (!list) return;
     rows = search(query);
-    if (query.trim()) rows.push({ kind: 'ask', name: 'ASK THE CREW', line: '“' + query.trim().slice(0, 120) + '” — typed into COMMS for you to send' });
+    if (query.trim()) rows.push({ kind: 'ask', name: 'ASK THE CREW', line: '“' + query.trim().slice(0, 120) + '” — typed into chat for you to send' });
     if (sel >= rows.length) sel = Math.max(0, rows.length - 1);
     list.innerHTML = rows.length ? rows.map(rowHtml).join('') : '<p class="fnd-empty">nothing on the station yet</p>';
     const count = body.querySelector('.fnd-count');

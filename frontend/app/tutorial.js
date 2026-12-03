@@ -235,8 +235,8 @@ const Tutorial = (() => {
     if (active) finishUp(true, true);
     else { state.firstCommandDone = true; state.briefDismissed = true; save(); if (hasDialogue() && Dialogue.isOpen()) Dialogue.close(); }
     if (result.action === 'start') {
-      if (!PitchStore.startHandoff(result.task) && hasChat()) Chat.localLine('your task is saved. check your model connection or finish the current run, then send it from COMMS.');
-    } else if (hasChat()) Chat.localLine('the station is yours. type in COMMS whenever you want to begin. the tour and connection guides are in the field manual.');
+      if (!PitchStore.startHandoff(result.task) && hasChat()) Chat.localLine('your task is saved. check your model connection or finish the current run, then send it from chat.');
+    } else if (hasChat()) Chat.localLine('the station is yours. type in chat whenever you want to begin. the tour and connection guides are in the field manual.');
   }
 
   /* Orientation describes the real station without manufacturing a task/activity state. */
@@ -279,18 +279,18 @@ const Tutorial = (() => {
     const caps = equipmentInScope();
     if (Dialogue.setStage) Dialogue.setStage('QUICK TOUR · 2 OF 2', 'Start with a task');
     Dialogue.node({
-      lines: [seg('Ask for work in COMMS. Review the reply and files.\nBUILD › BUILD MODE: pick a prop, click a clear tile. Press Esc to cancel. Select a placed prop to move it.\nPresets build a whole station, and the work ones come with a line ready to staff. To chain agents step by step, open WORK › AUTOMATE › WORKFLOWS: belts carry the job from one agent to the next.', 64, 0)],
+      lines: [seg('Ask for work in CHAT. Review the reply and files.\nBUILD › BUILD MODE: pick a prop, click a clear tile. Press Esc to cancel. Select a placed prop to move it.\nPresets build a whole station, and the work ones come with a line ready to staff. To chain agents step by step, open WORK › AUTOMATE › WORKFLOWS: belts carry the job from one agent to the next.', 64, 0)],
       options: [
         ...(resumeFirstTask ? [{ label: '▸ CONTINUE MY FIRST TASK', value: 'handoff', yield: true }]   // the tour's way out when a first task is waiting (Dialogue.yieldTour)
           : typeof FirstValue !== 'undefined' ? [{ label: '▸ CHOOSE MY FIRST TASK', value: 'value' }] : []),
         ...(caps && caps.includes('cabinet') ? [{ label: 'TRY A SMALL FILE EXAMPLE', value: 'demo' }] : []),
-        ...(!resumeFirstTask ? [{ label: 'Finish tour · I’ll type in COMMS', value: 'done', skip: true }] : [])
+        ...(!resumeFirstTask ? [{ label: 'Finish tour · I’ll type in chat', value: 'done', skip: true }] : [])
       ]
     }).then(res => {
       if (!active) return;
       if (res.value === 'demo') return beatCommand();
       finishOrientation(res.value === 'value');
-      if (res.value === 'value' && FirstValue.open() === false && hasChat()) Chat.localLine('type your first task in COMMS whenever you’re ready.');
+      if (res.value === 'value' && FirstValue.open() === false && hasChat()) Chat.localLine('type your first task in chat whenever you’re ready.');
     });
   }
   function finishOrientation(quiet) {
@@ -301,7 +301,7 @@ const Tutorial = (() => {
     if (!replayMode) state.briefDismissed = true;
     finishUp(false, true);
     if (returnToTask) { presentHandoff(false); return; }
-    if (!quiet && hasChat()) Chat.localLine('you’re ready to start. type a task in COMMS. replay this tour any time in SYSTEM › FIELD MANUAL.');
+    if (!quiet && hasChat()) Chat.localLine('you’re ready to start. type a task in chat. replay this tour any time in SYSTEM › FIELD MANUAL.');
   }
 
   /* ---- THE KIT-OUT: a guided, GLOW-DRIVEN placement loop. One self-rescheduling tick (kitTick) is the whole
@@ -446,7 +446,7 @@ const Tutorial = (() => {
     kitMode = false;
     const placed = KIT.filter(k => kitNeeded && !kitNeeded.has(k.grant)).map(k => k.grant);
     const left = KIT.filter(k => kitNeeded && kitNeeded.has(k.grant)).map(k => k.grant);
-    const have = placed.length ? 'you’ve placed equipment for ' + listWords(placed) + '. ' : 'no equipment placed in this tour yet. you can still talk to me in COMMS. ';
+    const have = placed.length ? 'you’ve placed equipment for ' + listWords(placed) + '. ' : 'no equipment placed in this tour yet. you can still talk to me in chat. ';
     const dark = left.length ? 'remaining tour examples: ' + listWords(left) + '.' : '';
     if (!hasDialogue()) return placed.length ? beatEquippedPartial() : finishUp(true);
     Dialogue.open({ name: agentName });
@@ -499,7 +499,7 @@ const Tutorial = (() => {
   // they stopped with SOME gear placed — a real, partial agent. Acknowledge honestly and bow out (no nag).
   function beatEquippedPartial() {
     if (!active) return;
-    dsay('you can add equipment in BUILD MODE whenever a task needs it. for now, tell me what you want done in COMMS.', 44, 320).then(() => finishUp(false));
+    dsay('you can add equipment in BUILD MODE whenever a task needs it. for now, tell me what you want done in chat.', 44, 320).then(() => finishUp(false));
   }
 
   // Explicitly chosen file example. COMMS owns actual tool output and access prompts.
@@ -510,13 +510,13 @@ const Tutorial = (() => {
       if (!active) return;
       if (!ready.ok) return beatSidecarDown(ready.why);  // can't actually run → own it in words, no scary error, no 8s freeze
       if (Chat.isBusy && Chat.isBusy()) {
-        Chat.localLine('COMMS already has work in progress. finish or stop that task before trying the file example.');
+        Chat.localLine('Chat already has work in progress. finish or stop that task before trying the file example.');
         return finishOrientation(true);
       }
       spotlight('#chat-panel');
       say([
         seg('this example asks me to create starnet-welcome.txt and read it back. an existing file will be left unchanged.', 52, 280),
-        seg('  you may see an approval prompt depending on your access settings. review the tool activity and result in COMMS.', 52, 0)
+        seg('  you may see an approval prompt depending on your access settings. review the tool activity and result in chat.', 52, 0)
       ], () => {
         clearSpot();
         if (!active) return;
@@ -525,7 +525,7 @@ const Tutorial = (() => {
         armStall();
         Promise.resolve().then(() => Chat.send(TASK)).catch(() => {
           if (active && demoActive && !sawStart) {
-            Chat.localLine('the example could not start. check the message in COMMS before retrying.');
+            Chat.localLine('the example could not start. check the message in chat before retrying.');
             finishOrientation(true);
           }
         });
@@ -553,7 +553,7 @@ const Tutorial = (() => {
   function beatSidecarDown(why) {
     if (!active) return;
     const line = (why === 'brain')
-      ? 'the file example hasn’t started. choose a model in COMMS and check its connection in SYSTEM › SETTINGS, then try again. adding more equipment won’t fix a model connection.'
+      ? 'the file example hasn’t started. choose a model in chat and check its connection in SYSTEM › SETTINGS, then try again. adding more equipment won’t fix a model connection.'
       : 'the file example hasn’t started because the local service isn’t responding. reconnect or restart StarNet, then try again. your station does not need rebuilding.';
     say([seg(line, 52, 0)], () => finishOrientation(true));
   }
@@ -659,14 +659,14 @@ const Tutorial = (() => {
       stallTimer = null;
       if (!active || sawStart || sawEnd) return;
       sawEnd = true;   // latch so a very-late bus event can't double-narrate
-      say([seg('i haven’t received a start confirmation for the example. check COMMS for its status before retrying.', 52, 0)], () => finishOrientation(true));
+      say([seg('i haven’t received a start confirmation for the example. check chat for its status before retrying.', 52, 0)], () => finishOrientation(true));
     }, 8000);
   }
 
   // the agent is now walking to the desk (chat.js set World.setActivity('task') the instant the chip fired)
   function onRunStart() {
     if (!active) return;
-    say([seg('the task has started. follow its tool activity and result in COMMS.', 52, 0)]);
+    say([seg('the task has started. follow its tool activity and result in chat.', 52, 0)]);
   }
   // the real consent prompt has just appeared in COMMS (harness emits on the bus around when chat.js draws the row).
   // Copy avoids spatial words ("below") so it stays correct under trunk's pinned-reply COMMS ordering after a sync.
@@ -684,13 +684,13 @@ const Tutorial = (() => {
     const reason = p && p.reason;
     let line;
     if (sawDeny) {
-      line = 'your denied action was blocked. review COMMS for any steps completed before that decision.';
+      line = 'your denied action was blocked. review chat for any steps completed before that decision.';
     } else if (reason === 'done') {
       cleanRunId = (p && p.runId) || null;   // a clean, un-denied demo run — the ONLY ticket to the handoff pitch
-      line = 'the run finished. check the file contents and tool results in COMMS to confirm the example did what you asked.';
+      line = 'the run finished. check the file contents and tool results in chat to confirm the example did what you asked.';
     } else {
       // the run reached the desk but didn't finish clean (error / stopped / limit) — never claim a result we don't have.
-      line = 'the example ended before a completed result was confirmed. COMMS shows why it stopped and any steps that ran.';
+      line = 'the example ended before a completed result was confirmed. Chat shows why it stopped and any steps that ran.';
     }
     setTimeout(() => { if (active) say([seg(line, 52, 0)], () => finishOrientation()); }, 500);
   }
@@ -769,7 +769,7 @@ const Tutorial = (() => {
     }
     // Return to the same first task after the optional tour. Setup help stays in the manual.
     if (typeof PitchStore !== 'undefined' && PitchStore.offerHandoff) presentHandoff(false);
-    else if (hasChat()) Chat.localLine('ready when you are. type your first task in COMMS.');
+    else if (hasChat()) Chat.localLine('ready when you are. type your first task in chat.');
   }
 
   function goalTexts() {
@@ -929,7 +929,7 @@ const Tutorial = (() => {
   function onBuildOpen() {
     if (kitMode) return;   // during the guided kit-out, kitTick drives BUILD MODE — don't stack the generic coachmark on top
     showCoach('build', '#refit-tools',
-      'this is BUILD MODE. PROP adds equipment or decoration. ROOMS organize your station. LINES connect agents into repeatable workflows. choose what your work needs — you can already ask for help in COMMS.');
+      'this is BUILD MODE. PROP adds equipment or decoration. ROOMS organize your station. LINES connect agents into repeatable workflows. choose what your work needs — you can already ask for help in chat.');
   }
   function onEquipmentInspect() { if (!kitMode) clearCoach(); }
   /* WORKFLOW COACHES (2026-07-05 belt-teach): each routing prop teaches ITS role in the two-trip story the
@@ -1138,7 +1138,7 @@ const Tutorial = (() => {
       + '<ol><li>' + (apps ? 'Use Search abilities above to find your app. Its card shows the setup it needs.' : 'Choose your platform in the list. Its setup guide explains where to get the details it needs.') + '</li>'
       + '<li>' + (apps ? 'Use the card’s action. SIGN IN opens account authorization; API key asks for a key from that service. Follow any setup instructions and review the access requested.' : 'Follow that platform’s setup instructions, then use its CONNECT action. Complete pairing if the platform asks for it.') + '</li>'
       + '<li>' + (apps ? 'Check the status beside the service. A saved key is not a tested connection. If setup fails, read the message there before retrying.' : 'Check the platform’s status, then send your agent a message there. Seeing the reply is your end-to-end check.') + '</li></ol>'
-      + (apps ? '<p class="fm-note">Once connected, return to COMMS and ask for a small read, such as listing your next calendar events. Check the actual reply. You do not need to place a portal to sign in.</p>' : '')
+      + (apps ? '<p class="fm-note">Once connected, return to chat and ask for a small read, such as listing your next calendar events. Check the actual reply. You do not need to place a portal to sign in.</p>' : '')
       + '<button class="bb xs" type="button" data-platform-back>BACK TO CONNECTION GUIDE</button></details>';
   }
   function wirePlatformGuide(body) {
@@ -1154,7 +1154,7 @@ const Tutorial = (() => {
     if (tab === 'CONNECT PLATFORMS') {
       return '<p class="fm-lead">Bring the apps you already use into your station. What would you like to connect?</p>'
         + '<div class="fm-map">'
-        + fmEntry('WORK APPS', 'Let your agent work with your apps', 'Use your mail, calendar, documents and other services from COMMS. Browse the current catalog to see what is available.<br><b>BUILD › CONNECT › ABILITIES › CATALOG</b><div class="fm-actions"><button type="button" class="fm-action" data-platform-start="apps">SHOW ME WHERE TO CONNECT APPS ↗</button></div>')
+        + fmEntry('WORK APPS', 'Let your agent work with your apps', 'Use your mail, calendar, documents and other services from chat. Browse the current catalog to see what is available.<br><b>BUILD › CONNECT › ABILITIES › CATALOG</b><div class="fm-actions"><button type="button" class="fm-action" data-platform-start="apps">SHOW ME WHERE TO CONNECT APPS ↗</button></div>')
         + fmEntry('MESSAGING', 'Talk to your agent from another platform', 'Connect a messaging platform so you can chat with your agent there. Each platform has its own setup guide.<br><b>BUILD › CONNECT › CHANNELS</b><div class="fm-actions"><button type="button" class="fm-action" data-platform-start="messaging">SHOW ME WHERE TO CONNECT MESSAGING ↗</button></div>')
         + '</div><p class="fm-note">For example, using Slack as a work tool and chatting with your agent from Slack are different connections. Choose the path for what you want to do.</p>'
         + '<p class="fm-note">You can connect one now or return whenever you need it: <b>SYSTEM › FIELD MANUAL › CONNECT PLATFORMS</b>. Connecting accounts is optional.</p>'
@@ -1163,11 +1163,11 @@ const Tutorial = (() => {
     if (tab === 'FIRST MISSION') {
       return '<p class="fm-lead">You command the station. Your crew does real work on your computer. Start with one useful result.</p>'
         + '<div class="fm-route" aria-label="The work cycle"><span>GIVE A JOB</span><i aria-hidden="true">→</i><span>FOLLOW THE RUN</span><i aria-hidden="true">→</i><span>CHECK THE RESULT</span></div>'
-        + fmEntry('01', 'Choose your objective', 'Open <b>COMMS</b>, the chat panel, and pick the agent on the line. Say what you want, give the material to work from, and describe the finished result.')
+        + fmEntry('01', 'Choose your objective', 'Open <b>CHAT</b>, the conversation panel, and pick the agent on the line. Say what you want, give the material to work from, and describe the finished result.')
         + fmMission('Turn rough notes into a plan', '<b>“Turn these notes into a checklist for tomorrow. Put the most important task first. Keep it under ten items: [paste your notes].”</b> Replace the bracketed text with your notes, then send. This first job needs no connector or production line.')
-        + fmEntry('02', 'Stay on the channel', 'Watch the reply and tool activity in COMMS. If the agent needs context, answer in the conversation. If an approval appears, read the proposed action and choose whether to allow it. Movement around the station accompanies activity; the run details tell you what actually happened.')
+        + fmEntry('02', 'Stay in the conversation', 'Watch the reply and tool activity in chat. If the agent needs context, answer in the conversation. If an approval appears, read the proposed action and choose whether to allow it. Movement around the station accompanies activity; the run details tell you what actually happened.')
         + fmEntry('03', 'Inspect the payoff', 'Read the checklist and ask for a revision if it misses the mark. For jobs that create files or apps, use <b>WORK › MY WORK › DELIVERABLES</b> and <b>OPEN</b> the result. A finished run is your cue to inspect the work.')
-        + '<div class="fm-actions">' + fmAction('comms', 'GO TO COMMS') + fmAction('deliverables', 'OPEN DELIVERABLES') + '</div>'
+        + '<div class="fm-actions">' + fmAction('comms', 'GO TO CHAT') + fmAction('deliverables', 'OPEN DELIVERABLES') + '</div>'
         + '<p class="fm-note">Need an idea? <b>WORK › MY WORK › RECIPES</b> has ready-made jobs. Every chapter is available now; read in any order. The quick tour below is optional.</p>'
         // STATION SYSTEMS: on a growing dock some paths below are not buttons yet — say where every one of them is
         + ((typeof Systems !== 'undefined' && Systems.staged && Systems.staged()) ? '<p class="fm-note">Your dock adds buttons as you use the station. Any place named here that is not in your dock yet opens from <b>WORK › QUESTS › Progress</b>, which lists every station system.</p>' : '');
@@ -1175,7 +1175,7 @@ const Tutorial = (() => {
     if (tab === 'CONTROLS') {
       const keys = [['0', 'Select / inspect'], ['1', 'Room'], ['2', 'Hallway'], ['3', 'Surface'], ['4', 'Move'], ['5', 'Delete'], ['6', 'Props'], ['7', 'Belt'], ['8', 'Copy'], ['9', 'Layouts']];
       return '<p class="fm-lead">Your control deck: chat to give orders, the bottom menus to manage the station, BUILD MODE to build.</p>'
-        + fmEntry('CHAT', 'Send a command', '<kbd>Enter</kbd> sends. <kbd>Shift + Enter</kbd> adds a line. Type <kbd>/</kbd> to browse slash commands. Use the agent picker in COMMS to choose who receives your message.')
+        + fmEntry('CHAT', 'Send a command', '<kbd>Enter</kbd> sends. <kbd>Shift + Enter</kbd> adds a line. Type <kbd>/</kbd> to browse slash commands. Use the agent picker in chat to choose who receives your message.')
         + '<div class="fm-map"><div><b>CREW</b><span>Agents, recruitment, your Commander dossier.</span></div><div><b>WORK</b><span>Tasks, deliverables, recipes, automation, quests.</span></div><div><b>BUILD</b><span>Refit the station, manage abilities, connect channels.</span></div><div><b>SYSTEM</b><span>This manual, settings, updates, notifications.</span></div></div>'
         + '<h3 class="fm-subhead">BUILD › BUILD MODE</h3><p class="fm-note">These keys work while BUILD MODE is open and you are not typing in a field.</p>'
         + '<dl class="fm-keys">' + keys.map(([key, label]) => '<div><dt><kbd>' + key + '</kbd></dt><dd>' + label + '</dd></div>').join('') + '</dl>'
@@ -1186,9 +1186,9 @@ const Tutorial = (() => {
     if (tab === 'CREW') {
       return '<p class="fm-lead">Give each crew member a clear role. Pick the right agent for the job, then keep its conversation together.</p>'
         + fmEntry('ROSTER', 'Recruit &amp; configure', '<b>CREW › RECRUIT</b> adds an agent. In <b>CREW › AGENTS</b>, inspect its identity, model, abilities, and configuration. The model belongs to the agent, so changing it affects that agent across its chats.')
-        + fmEntry('COMMS', 'Direct messages &amp; group work', 'Choose an agent in COMMS for a direct conversation. Use <b>Add agents</b> to bring crew into a group conversation. Use <b>Sessions</b> to return to an earlier conversation and its run history.')
-        + fmEntry('WORK', 'Know where a job lives', '<b>TASKS</b> holds planned board work. Chats, routines, and while-away runs live as <b>Sessions in COMMS</b>; not every conversation becomes a board task. <b>DELIVERABLES</b> is where you find produced outputs.')
-        + fmEntry('VOICE', 'Talk to your crew', 'Use the microphone in COMMS to speak, or the hands-free control for a live conversation. <b>SYSTEM › SETTINGS › LOOK &amp; SOUND</b> configures voice and microphone options, including different voices for individual agents.')
+        + fmEntry('CHAT', 'Direct messages &amp; group work', 'Choose an agent in chat for a direct conversation. Use <b>Add agents</b> to bring crew into a group conversation. Use <b>Sessions</b> to return to an earlier conversation and its run history.')
+        + fmEntry('WORK', 'Know where a job lives', '<b>TASKS</b> holds planned board work. Chats, routines, and while-away runs live as <b>Sessions in CHAT</b>; not every conversation becomes a board task. <b>DELIVERABLES</b> is where you find produced outputs.')
+        + fmEntry('VOICE', 'Talk to your crew', 'Use the microphone in chat to speak, or the hands-free control for a live conversation. <b>SYSTEM › SETTINGS › LOOK &amp; SOUND</b> configures voice and microphone options, including different voices for individual agents.')
         + '<p class="fm-note">every crew member you recruit is a real, separate agent with its own identity, workspace, memory, and sessions. Specialists own their desk; other equipment is shared through the station’s overseer.</p>'
         + '<div class="fm-actions">' + fmAction('agents', 'INSPECT CREW') + fmAction('tasks', 'OPEN TASKS') + '</div>';
     }
@@ -1213,7 +1213,7 @@ const Tutorial = (() => {
     if (tab === 'LINES') {
       const R = refitNames(), e = fmEsc;
       const junctions = R.machines.filter(m => m.junction);
-      return '<p class="fm-lead">Turn repeatable work into a production line. You can still give ordinary jobs in COMMS without building belts.</p>'
+      return '<p class="fm-lead">Turn repeatable work into a production line. You can still give ordinary jobs in chat without building belts.</p>'
         + '<div class="fm-route"><span>INBOX<small>work arrives</small></span><i aria-hidden="true">→</i><span>BAY<small>agent + instructions</small></span><i aria-hidden="true">→</i><span>OUTBOX<small>output leaves</small></span></div>'
         + fmEntry('01', 'Place the stations', 'In BUILD MODE, open <b>' + e(R.tab) + ' › ' + e(R.machinesShelf) + '</b> and place an INBOX, BAY, and OUTBOX. Click the BAY: the <b>Workflow panel</b> docks beside the floor — assign an agent and define its step. Its room needs a computer.')
         + fmEntry('02', 'Connect the route', 'Press <kbd>' + e(R.beltKey) + '</kbd> for ' + e(R.belt) + '. <b>Click one machine, then another</b> to lay a connection automatically; dragging lays tiles by hand. Connect INBOX → BAY, then BAY → OUTBOX. Inspect the route and fix any flagged breaks.')
@@ -1233,13 +1233,13 @@ const Tutorial = (() => {
         + fmAction('quests', 'OPEN QUEST LOG');
     }
     return '<p class="fm-lead">When the station stalls, follow the evidence. Start with the message beside the job.</p>'
-      + fmEntry('NO REPLY', 'Check the connection', 'Open <b>SYSTEM › SETTINGS</b> and check the selected provider’s sign-in or key. Check the agent’s model in COMMS. Read the error before retrying; a missing connection needs fixing first.')
-      + fmEntry('WAITING', 'Look for a decision', 'Return to the job’s COMMS session. Answer a context question or approve or deny the pending action. An unanswered question is not a running tool.')
+      + fmEntry('NO REPLY', 'Check the connection', 'Open <b>SYSTEM › SETTINGS</b> and check the selected provider’s sign-in or key. Check the agent’s model in chat. Read the error before retrying; a missing connection needs fixing first.')
+      + fmEntry('WAITING', 'Look for a decision', 'Return to the job’s chat session. Answer a context question or approve or deny the pending action. An unanswered question is not a running tool.')
       + fmEntry('MISSING TOOL', 'Check ability &amp; reach', 'Inspect the agent in <b>CREW › AGENTS</b>. In <b>BUILD › CONNECT › ABILITIES</b>, check toolsets and connector status. Equipment, permissions, service sign-in, and operating-system access each affect what can run.')
       + fmEntry('COLD LINE', 'Inspect feed, bay, and route', 'In BUILD MODE, check the inbox feed, bay assignment, room computer, and belt connections. A sample crate moving does not establish that a real job ran.')
-      + fmEntry('WHERE IS IT?', 'Find the session or output', 'Return to <b>COMMS › Sessions</b> for the conversation. Open <b>WORK › MY WORK › DELIVERABLES</b> for generated files and apps. Check <b>TASKS</b> if it was planned board work.')
-      + fmEntry('STOP', 'Interrupt work', 'Use the stop control in COMMS for the current run. Stopping a run does not undo actions it already completed; inspect the result before starting again.')
-      + '<div class="fm-actions">' + fmAction('settings', 'OPEN SETTINGS') + fmAction('comms', 'RETURN TO COMMS') + '</div>';
+      + fmEntry('WHERE IS IT?', 'Find the session or output', 'Return to <b>CHAT › Sessions</b> for the conversation. Open <b>WORK › MY WORK › DELIVERABLES</b> for generated files and apps. Check <b>TASKS</b> if it was planned board work.')
+      + fmEntry('STOP', 'Interrupt work', 'Use the stop control in chat for the current run. Stopping a run does not undo actions it already completed; inspect the result before starting again.')
+      + '<div class="fm-actions">' + fmAction('settings', 'OPEN SETTINGS') + fmAction('comms', 'RETURN TO CHAT') + '</div>';
   }
   function fillFieldManual(body) {
     if (!body) return;

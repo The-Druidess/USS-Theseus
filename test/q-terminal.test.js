@@ -18,7 +18,7 @@ assert.equal(Q.draftReadyAt({ savedAt: 0 }), null);
 assert.equal(Q.draftReadyAt({ savedAt: Number.MAX_VALUE }), null);
 const qWindowSource = fs.readFileSync(path.join(__dirname, '../frontend/app/windows/q.js'), 'utf8');
 assert.ok(qWindowSource.includes('id="q-coordination-policy"') &&
-  qWindowSource.includes('data-q-key="coordination"'),
+  qWindowSource.includes("actions('coordination')"),
   'Q has a dedicated editable coordination-policy control');
 assert.ok(/Q\.saveDraft\(button\.dataset\.qKey, input\.value, text\.value, event\)/.test(qWindowSource),
   'Q interface saves through the trusted draft control');
@@ -38,11 +38,13 @@ assert.ok(/Q\.saveDraft\(button\.dataset\.qKey, input\.value, text\.value, event
   windows['q-mail'](mailBody);
   assert.match(directiveBody.innerHTML, /id="q-directive"/);
   assert.match(directiveBody.innerHTML, /ADD A NEW DIRECTIVE/);
-  assert.match(directiveBody.innerHTML, /Automatic midnight handoff is not available/);
-  assert.match(directiveBody.innerHTML, /id="q-active-hierarchy"/);
-  assert.match(directiveBody.innerHTML, /data-q-action="save-hierarchy"/);
-  for (const key of ['prime', 'human', 'hierarchy', 'coordination']) {
+  assert.match(directiveBody.innerHTML, /midnight in America\/Phoenix/);
+  assert.doesNotMatch(directiveBody.innerHTML, /data-q-action="save-hierarchy"/);
+  for (const key of ['new', 'prime', 'human', 'hierarchy', 'coordination']) {
     assert.ok(directiveBody.innerHTML.includes('data-q-title="' + key + '"'), key + ' has an editable title');
+    assert.match(directiveBody.innerHTML, new RegExp('data-q-action="submit" data-q-key="' + key + '">SUBMIT</button>' +
+      '<button[^>]*data-q-action="expedite" data-q-key="' + key + '">EXPEDITE</button>' +
+      '<button[^>]*data-q-action="cancel" data-q-key="' + key + '">CANCEL</button>'));
   }
   assert.doesNotMatch(directiveBody.innerHTML, /BRIDGE CREW ROLE DIRECTIVES|data-q-title="role:/);
   assert.doesNotMatch(directiveBody.innerHTML, /Q inbox|Q outbox|add-command/);
@@ -54,18 +56,6 @@ assert.ok(/Q\.saveDraft\(button\.dataset\.qKey, input\.value, text\.value, event
   directiveBody.innerHTML = 'unsaved editor remains untouched';
   context.QTerminalView.refresh();
   assert.equal(directiveBody.innerHTML, 'unsaved editor remains untouched', 'incoming mail does not erase the directive editor');
-  const input = { dataset: { qTitle: 'prime' }, value: 'A-01 New title' };
-  const textarea = { value: 'Unpublished content' };
-  const status = { textContent: '' };
-  const heading = { textContent: '' };
-  const section = { querySelector: selector => selector === 'h4' ? heading
-    : selector === '[data-q-editor]' ? textarea : selector === '[data-q-draft-status]' ? status : input };
-  const button = { dataset: { qAction: 'save-draft', qKey: 'prime' }, closest: () => section };
-  fakeStore.saveDraft = (key, title, text) => ({ ok: key === 'prime', draft: { title, text } });
-  directiveBody.onclick({ target: { closest: selector => selector === '[data-q-action]' ? button : null } });
-  assert.equal(heading.textContent, 'A-01 New title');
-  assert.match(status.textContent, /not available/);
-  assert.equal(directiveBody.innerHTML, 'unsaved editor remains untouched', 'saving a draft does not discard other unsaved text');
 }
 
 const defaultDirective = Q.directive();
@@ -124,6 +114,8 @@ const bridgeLevels = [
   ['Chief Security Officer', 2],
   ['Chief Ops Officer', 3],
   ['Chief Comm Officer', 3],
+  ['Chief COMMS Officer', 3],
+  ['Chief Communications Officer', 3],
   ['Chief Med Officer', 3],
   ['Chief Science Officer', 3],
   ['Chief Helm Officer', 3],
@@ -160,6 +152,24 @@ for (const [name, role, level] of assignments) {
 }
 assert.strictEqual(Q.authorityFor({ id: 'bridge-commander', name: 'Jean-Luc Picard' }).listed, true, 'Jean-Luc resolves to the Commander role');
 assert.strictEqual(Q.authorityFor({ id: 'human', name: 'The Captain (Q; aka me)' }).level, 0, 'Captain/Q alias resolves to Clearance Level 0');
+{
+  const before = Q.serialize();
+  const snapshot = {
+    directive: 'Snapshot-only prime directive.',
+    qDirective: 'Snapshot-only Q directive.',
+    activeCustomDirectives: { 'custom:q1': { title: 'A-03 Project rules', text: 'Snapshot-only custom directive.' } },
+    hierarchy: defaultHierarchy.replace('Chief Comm Officer – Clearance Level 3', 'Chief Comm Officer – Clearance Level 4'),
+    titles: { prime: 'A-01 Snapshot title', human: 'A-02 Snapshot Q' }
+  };
+  const clause = Q.promptClause({ id: 'seven', name: 'Seven of Nine' }, snapshot);
+  assert.match(clause, /TITLE: A-01 Snapshot title\nSnapshot-only prime directive\./);
+  assert.match(clause, /TITLE: A-02 Snapshot Q\nSnapshot-only Q directive\./);
+  assert.match(clause, /A-03 Project rules\nSnapshot-only custom directive\./);
+  assert.match(clause, /YOUR ROSTER ASSIGNMENT: Chief Comm Officer — Clearance Level 4 \(listed\)/);
+  assert.deepStrictEqual(Q.serialize(), before, 'composing from a snapshot does not change live Q state');
+  assert.doesNotMatch(Q.promptClause(), /Snapshot-only/);
+  assert.throws(() => Q.promptClause(null, null), /snapshot must be an object/);
+}
 assert.strictEqual(Q.parseHierarchy(defaultHierarchy).entries.length, 12, 'Q reference includes all eleven Bridge posts and the human Captain');
 assert.strictEqual(Q.authorityFor({ id: 'chief', name: 'FIRST OFFICER' }).level, 2, 'Number Two remains compatible with the First Officer role');
 assert.match(Q.roleDirective('Number Two'), /FIRST OFFICER \(NUMBER TWO\) — CLEARANCE LEVEL 2/);
@@ -453,11 +463,14 @@ assert.strictEqual(reloaded.messages().length, 0);
     StationUI: { h: { esc: String, present: [], notify: (message, kind) => notices.push({ message, kind }) },
       registerWindow: (id, title, build) => { windows[id] = build; } },
     QTerminalStore: fakeStore,
-    fetch: async (url, opts) => { calls.push({ url, opts }); return { ok: true, json: async () => ({ ok: true, active: draft }) }; }
+    fetch: async (url, opts) => { calls.push({ url, opts }); return { ok: true, json: async () =>
+      url === '/api/q/deployments' ? ({ ok: true, active: {}, requests: [] }) : ({ ok: true, active: draft }) }; }
   };
   vm.runInNewContext(qWindowSource, context);
   const body = { isConnected: true, querySelectorAll: () => [] };
   windows.q(body);
+  await new Promise(resolve => setImmediate(resolve));
+  calls.length = 0;
   assert.match(body.innerHTML, /ACTIVATE F-00 NOW/);
   const status = { textContent: '' }, title = { value: draft.title }, text = { value: draft.text };
   const section = { querySelector: selector => selector === '[data-q-title]' ? title
@@ -477,39 +490,5 @@ assert.strictEqual(reloaded.messages().length, 0);
   assert.equal(button.disabled, false);
   assert(notices.some(row => /no dispatch/i.test(row.message)));
 
-  let hierarchy = 'Existing active roster';
-  const hierarchyDraft = { title: 'S-01 Draft', text: 'Keep this draft', savedAt: 1 };
-  let callsToSet = 0;
-  fakeStore.hierarchy = () => hierarchy;
-  fakeStore.drafts = () => ({ hierarchy: hierarchyDraft });
-  fakeStore.setHierarchy = textValue => { callsToSet++; hierarchy = textValue; return { ok: true }; };
-  context.App = { configSynced: async () => true };
-  context.CloudSave = { flushForUpdate: async () => ({ ok: true }) };
-  context.fetch = async () => ({ ok: true, json: async () => ({ save: { qTerminal: { hierarchy } } }) });
-  const hierarchyBody = { isConnected: true, querySelectorAll: () => [] };
-  windows.q(hierarchyBody);
-  const hierarchyStatus = { textContent: '' }, hierarchyText = { value: 'New active roster' };
-  const hierarchySection = { querySelector: selector => selector === '#q-active-hierarchy' ? hierarchyText : hierarchyStatus };
-  const hierarchyButton = { dataset: { qAction: 'save-hierarchy' }, closest: () => hierarchySection, disabled: false };
-  const hierarchyEvent = { isTrusted: true, target: { closest: selector => selector === '[data-q-action]' ? hierarchyButton : null } };
-  await hierarchyBody.onclick({ ...hierarchyEvent, isTrusted: false });
-  assert.equal(callsToSet, 0, 'synthetic events cannot activate a hierarchy');
-  await hierarchyBody.onclick(hierarchyEvent);
-  assert.equal(hierarchy, 'New active roster');
-  assert.match(hierarchyStatus.textContent, /saved and applied/);
-  assert.equal(hierarchyDraft.text, 'Keep this draft', 'activation preserves the existing hierarchy draft');
-  hierarchy = 'Changed elsewhere';
-  hierarchyText.value = 'Stale edit';
-  await hierarchyBody.onclick(hierarchyEvent);
-  assert.equal(callsToSet, 1, 'stale editors cannot overwrite a concurrent hierarchy change');
-  assert(notices.some(row => /changed since this editor opened/.test(row.message)));
-  assert.match(hierarchyStatus.textContent, /changed since this editor opened/);
-  const failingBody = { isConnected: true, querySelectorAll: () => [] };
-  windows.q(failingBody);
-  hierarchyText.value = 'Another active roster';
-  context.CloudSave.flushForUpdate = async () => ({ ok: false });
-  await failingBody.onclick(hierarchyEvent);
-  assert.match(hierarchyStatus.textContent, /could not be verified/, 'failed durable saves are not reported as success');
-  assert.equal(hierarchyDraft.text, 'Keep this draft');
   console.log('Q terminal: draft persistence and explicit F-00 activation passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

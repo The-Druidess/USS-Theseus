@@ -3,8 +3,8 @@
    regrouped (in index.html) into 4 labelled docks — CREW / WORK / BUILD / SYSTEM — each a
    .bb-grp trigger that opens a .bb-menu popover of its items. The item buttons keep their
    original id / data-term, so stationui/app handlers fire unchanged; this file only manages
-   the popover open/close + reflects each group's live state (a panel open under it, or a
-   pending notification) onto the collapsed trigger so nothing important hides in a closed menu. */
+   the popover open/close + reflects each group's live open-panel state onto its collapsed trigger.
+   The notification bell stays beside SYSTEM and keeps its own live badge. */
 'use strict';
 
 (() => {
@@ -12,6 +12,7 @@
   if (!bar) return;
   const groups = Array.from(bar.querySelectorAll('.bb-group'));
   if (!groups.length) return;
+  const notificationBell = bar.querySelector('#bb-notifications');
 
   // the menuitem buttons inside a group's popover (role=menuitem; see index.html .bb-menu)
   // (an item whose station system is not online yet carries data-offline — systems.js — and is skipped too)
@@ -59,6 +60,17 @@
       // a11y: if focus was inside the popover we just closed, hand it back to the trigger
       if (wasOpen && t && g.contains(document.activeElement)) { try { t.focus(); } catch (_) {} }
     });
+  }
+  function navStops() {
+    return groups.filter(g => !g.hidden).map(g => g.querySelector('.bb-grp')).filter(Boolean)
+      .concat(notificationBell && !notificationBell.hidden ? [notificationBell] : []);
+  }
+  function moveFocus(current, direction) {
+    const stops = navStops();
+    const index = stops.indexOf(current);
+    if (index < 0 || !stops.length) return;
+    const next = stops[(index + (direction > 0 ? 1 : stops.length - 1)) % stops.length];
+    if (next) { try { next.focus(); } catch (_) {} }
   }
   // viaKeyboard: only a KEYBOARD-initiated open moves focus into the popover (menu-button pattern).
   // A mouse open must NOT transfer focus to the first item (TASKS in the WORK dock) — that invisible
@@ -145,14 +157,18 @@
       // closed trigger: Left/Right walks to the adjacent dock trigger (menubar-style), no popover opened.
       if (!open && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') && document.activeElement === trigger) {
         ev.preventDefault();
-        const nt = sibling(ev.key === 'ArrowRight' ? 1 : -1).querySelector('.bb-grp');
-        if (nt) { try { nt.focus(); } catch (_) {} }
+        moveFocus(trigger, ev.key === 'ArrowRight' ? 1 : -1);
         return;
       }
       if (!open) return;
       // open popover: Left/Right moves to the neighbouring dock's popover (open it there, focus its first item).
       if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
         ev.preventDefault();
+        if (g.dataset.group === 'system' && ev.key === 'ArrowRight' && notificationBell) {
+          closeAll(null);
+          notificationBell.focus();
+          return;
+        }
         const nb = sibling(ev.key === 'ArrowRight' ? 1 : -1);
         if (nb && nb !== g) toggle(nb, true);   // keyboard walk: closes this one + focuses the neighbour's first item
         return;
@@ -170,41 +186,29 @@
       }
     });
   });
+  if (notificationBell) {
+    notificationBell.addEventListener('click', () => closeAll(null));
+    notificationBell.addEventListener('keydown', ev => {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+      ev.preventDefault();
+      moveFocus(notificationBell, ev.key === 'ArrowRight' ? 1 : -1);
+    });
+  }
 
   // click anywhere else, or Escape, dismisses an open dock
   document.addEventListener('click', ev => { if (!bar.contains(ev.target)) closeAll(null); });
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeAll(null); });
   window.addEventListener('resize', () => groups.forEach(g => clampMenu(g)));
 
-  /* ---------- reflect live state onto the collapsed trigger ----------
-     A group underlines its trigger while one of its panels is open (mirrors stationui's
-     .bb.active), and the SYSTEM trigger mirrors the pending NOTIFS COUNT into its own chip
-     so the badge isn't buried inside a closed menu. NOTE: never probe the in-menu badge via
-     offsetParent — a closed .bb-menu is display:none, so offsetParent is null exactly when
-     the mirror matters; read the textContent + inline display that stationui.badges() writes. */
-  const nfBadge = document.getElementById('nf-badge');
-  const sysBadge = document.getElementById('bb-sys-badge');
+  /* ---------- reflect live open-panel state onto the collapsed triggers ---------- */
   function syncGroupState() {
     groups.forEach(g => {
       const anyOpen = !!g.querySelector('.bb-menu .bb.active');
       g.classList.toggle('has-active', anyOpen);
     });
-    if (nfBadge) {
-      const sys = bar.querySelector('.bb-group[data-group="system"]');
-      const n = (nfBadge.style.display !== 'none' && nfBadge.textContent) ? nfBadge.textContent : '';
-      if (sys) sys.classList.toggle('has-alert', !!n);
-      // guard the writes: this runs inside a MutationObserver on the bar's subtree, and an
-      // unconditional textContent set replaces the text node even when the value is identical —
-      // a new mutation record every pass = an infinite observer loop that pegs the main thread.
-      if (sysBadge) {
-        if (sysBadge.textContent !== n) sysBadge.textContent = n;
-        if (sysBadge.hidden === !!n) sysBadge.hidden = !n;
-      }
-    }
   }
 
-  // stationui toggles .bb.active and the nf-badge imperatively — observe the bar so the
-  // collapsed triggers stay truthful without coupling the two files together.
+  // stationui toggles .bb.active; observe the bar so group triggers stay truthful.
   const mo = new MutationObserver(syncGroupState);
   mo.observe(bar, { subtree: true, attributes: true, attributeFilter: ['class', 'style'], childList: true, characterData: true });
   syncGroupState();

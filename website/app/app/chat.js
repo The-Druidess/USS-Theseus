@@ -3932,7 +3932,7 @@ const Chat = (() => {
        the learning loop records). The card still posts below it, so SAY where it went: a silent click read as a dead INBOX
        (2026-09-28 retest, the goal-path question covering COMMS). */
     const covered = () => { try { return typeof Dialogue !== 'undefined' && Dialogue.isOpen && Dialogue.isOpen(); } catch (_) { return false; } };
-    const sayCovered = () => { if (covered() && typeof StationUI !== 'undefined' && StationUI.notify) StationUI.notify('The INBOX card is in COMMS, under the question your agent is asking. Answer it, and the card is right there.', 'info', undefined, { transient: true }); };
+    const sayCovered = () => { if (covered() && typeof StationUI !== 'undefined' && StationUI.notify) StationUI.notify('The INBOX card is in chat, under the question your agent is asking. Answer it, and the card is right there.', 'info', undefined, { transient: true }); };
     if (sampleCardEl && sampleCardEl.isConnected) { autoscroll(); sayCovered(); return; }   // one live card at a time
     const r = row('agent'); r.d.classList.add('tool'); r.d.classList.add('turnin'); r.d.classList.add('sample-card');
     sampleCardEl = r.d;
@@ -7258,6 +7258,9 @@ const Chat = (() => {
       send(value);
       return { ok: true, state: 'started', workstreamId: activeWs.id };
     }
+    function isQueued(text) {
+      return !!(activeWs && (queued.get(activeWs.id) || []).includes(String(text)));
+    }
     if (isBusy()) {
       enqueue(value);
       return { ok: true, state: 'queued', workstreamId: activeWs.id };
@@ -7564,7 +7567,7 @@ const Chat = (() => {
     Object.freeze({ name: 'copy', desc: "copy the agent's last reply", action: 'copy' }),
     Object.freeze({ name: 'help', desc: 'list available commands', action: 'help' }),
     Object.freeze({ name: 'new', aliases: ['reset'], desc: 'start a fresh workstream', argsHint: '[title]', action: 'new' }),
-    Object.freeze({ name: 'clear', aliases: ['cls'], desc: 'clear COMMS and start a fresh workstream', argsHint: '[title]', action: 'clear' }),
+    Object.freeze({ name: 'clear', aliases: ['cls'], desc: 'clear chat and start a fresh workstream', argsHint: '[title]', action: 'clear' }),
     Object.freeze({ name: 'history', aliases: ['hist'], desc: 'show recent turns of this workstream', argsHint: '[n]', action: 'history' }),
     Object.freeze({ name: 'whoami', desc: 'show the current agent identity', action: 'whoami' }),
     Object.freeze({ name: 'insights', desc: 'usage rollup from the run history', action: 'insights' }),
@@ -8068,7 +8071,7 @@ const Chat = (() => {
   function clearCommand(args) {
     newWorkstreamCommand(args);
     if (log) log.innerHTML = '';   // belt-and-suspenders: guarantee a clean panel even if load() left an empty-state hint
-    localLine('Cleared COMMS and started a fresh workstream.');
+    localLine('Cleared chat and started a fresh workstream.');
   }
   // /history [n] — print the last n turns (default 10) of the ACTIVE workstream from ws.history, role-prefixed and
   // truncated. Read-only; never mutates history or touches any run.
@@ -9353,7 +9356,17 @@ const Chat = (() => {
         let replyText = reply || acc;
         if (typeof QTerminalStore !== 'undefined' && QTerminalStore.capture) {
           const unfilteredReply = replyText;
-          const q = QTerminalStore.capture(replyText, ws.agentId || 'agent', ws.id, thisRunId || '');
+          let q;
+          if (/^\s*Q_(?:HUMAN_DIRECTIVE|HIERARCHY|COORDINATION)_REQUEST\s*$/im.test(replyText) &&
+              QTerminalStore.syncDeploymentOverlay) {
+            try { await QTerminalStore.syncDeploymentOverlay(); }
+            catch (error) {
+              console.warn('[Q terminal] Cannot verify active directives:', error);
+              if (typeof StationUI !== 'undefined' && StationUI.notify) StationUI.notify('Q could not verify the current directives; no reference was returned.', 'warn');
+              q = { text: replyText, received: [] };
+            }
+          }
+          if (!q) q = QTerminalStore.capture(replyText, ws.agentId || 'agent', ws.id, thisRunId || '');
           replyText = q.text;
           if (replyText !== unfilteredReply && isActiveWs(ws) && activeLiveRow && activeLiveRow.cleanTaskIntent) activeLiveRow.cleanTaskIntent();
           for (const item of q.received) {
@@ -9897,5 +9910,5 @@ const Chat = (() => {
   // only" gate maybeStandaloneRate uses — so a pure-chat run is never bottle-offered. Used by App.runBottleInfo (R5).
   function runDidWork(id) { const w = id ? runWork.get(id) : null; return !!(w && ((w.toolsOk || 0) >= 1 || (w.delivered || 0) >= 1)); }
 
-  return { init, load, send, consentInspect, copyText, continuityDiagnostics, refreshStarters, sendOrQueue, continueConnectorTask, stopActive, status, localLine, broadcast, renderProse, setSystem, getHistory, contextRef, abort, isBusy, beatBusy: skillBeatBusy, beginInterview, endInterview, echoUser, prefill, autoGrowInput, choices, clearChoices, retireDeskPrompt, typeLine, nudge, clearNudge, offerCuriosity, offerFork, planGoalPath, briefingReceipt, isComposerEngaged, canFocusSession, runMeta, runDidWork, awayDigest, awayReview, awayRate, sampleCard, workshopReturn, refreshIdBar: renderIdBar, refreshGroupControls: updateControls, refreshAgentIdentity, setRosterStatus, askBudgetSpent, spendAsk, clockLabel: fmtClock, breakLabel: fmtBreak };
+  return { init, load, send, consentInspect, copyText, continuityDiagnostics, refreshStarters, sendOrQueue, isQueued, continueConnectorTask, stopActive, status, localLine, broadcast, renderProse, setSystem, getHistory, contextRef, abort, isBusy, beatBusy: skillBeatBusy, beginInterview, endInterview, echoUser, prefill, autoGrowInput, choices, clearChoices, retireDeskPrompt, typeLine, nudge, clearNudge, offerCuriosity, offerFork, planGoalPath, briefingReceipt, isComposerEngaged, canFocusSession, runMeta, runDidWork, awayDigest, awayReview, awayRate, sampleCard, workshopReturn, refreshIdBar: renderIdBar, refreshGroupControls: updateControls, refreshAgentIdentity, setRosterStatus, askBudgetSpent, spendAsk, clockLabel: fmtClock, breakLabel: fmtBreak };
 })();
