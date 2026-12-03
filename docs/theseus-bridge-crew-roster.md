@@ -25,9 +25,12 @@ Chief Ops Officer is represented by Kira Nyres at Level 3. Saved Chief Ops assig
 are corrected to Level 3 when the hierarchy is loaded. The left crew list
 shows Q with the existing Q pixel-art sprite and an `INTERFACE` button that
 opens the Q terminal, without creating an agent or agent slot. Q's presence is
-`BUSY` for 10 seconds after a click or typed input, `ONLINE` while connected
-and not busy for up to 90 seconds of inactivity, then `AWAY`; Q is `OFFLINE`
-when the frontend is hidden or the browser reports offline. The eleven AI
+`BUSY` while a key or pointer button is pressed, `IDLE` after input ends for
+up to 30 seconds, then `AWAY`. A minimized or hidden window does not mean Q
+is offline. The rendered captain's chair does not transfer to the stand-in
+while Q is busy, idle, or away. The existing night-shift scheduler still uses
+its own inactivity rule; it does not yet verify a desktop window-close
+handoff. The eleven AI
 Bridge crew members resolve through character and role aliases. Unlisted
 station agents have no hierarchy level and remain below all listed roles.
 On resume, an unambiguous legacy Tactical Officer agent is renamed Chief

@@ -5,18 +5,41 @@ const vm = require('node:vm');
 const A = require('./_assert');
 const source = fs.readFileSync(path.join(__dirname, '../frontend/app/stationui.js'), 'utf8');
 const qPresenceStatus = Function(A.fnBody(source, 'function qPresenceStatus(') + '; return qPresenceStatus;')();
-A.eq(['OFFLINE', 'BUSY', 'ONLINE', 'ONLINE', 'AWAY'], [
-  qPresenceStatus(5000, 0, null, false),
-  qPresenceStatus(10000, 0, 0, true),
-  qPresenceStatus(10001, 0, 0, true),
-  qPresenceStatus(90000, 0, null, true),
-  qPresenceStatus(90001, 0, null, true)
-], 'Q presence follows connection, 10-second BUSY, and 90-second AWAY thresholds');
-A.ok(/pointerdown', humanActivity[\s\S]*keydown', humanActivity[\s\S]*input', humanActivity/.test(source),
-  'Q BUSY state tracks trusted pointer, keyboard, and text input activity');
-A.ok(/online', refresh[\s\S]*offline', refresh[\s\S]*visibilitychange', refresh[\s\S]*setInterval\(crewTick, 1000\)/.test(source),
-  'Q presence refreshes on frontend connection changes and its idle thresholds');
-let presenceNow = 10000, lastInteractionAt = 0, lastBusyAt = 0, frontendConnected = true;
+A.eq(['OFFLINE', 'BUSY', 'IDLE', 'IDLE', 'AWAY'], [
+  qPresenceStatus(5000, 0, true, false),
+  qPresenceStatus(10000, 0, true, true),
+  qPresenceStatus(10001, 0, false, true),
+  qPresenceStatus(30000, 0, false, true),
+  qPresenceStatus(30001, 0, false, true)
+], 'Q is busy during input, idle through 30 seconds, and away afterward');
+{
+  const winEvents = {}, docEvents = {};
+  const context = vm.createContext({
+    window: { addEventListener: (name, fn) => { winEvents[name] = fn; }, setInterval() {}, closed: false },
+    document: { hidden: false, addEventListener: (name, fn) => { docEvents[name] = fn; } },
+    qPresenceWired: false, qLastInteractionAt: 0, qPressedKeys: new Set(), qPressedPointers: new Set(),
+    Date: { now: () => 123 }, crewTick() {}
+  });
+  const wire = vm.runInContext('(' + A.fnBody(source, 'function wireQPresence(') + ')', context);
+  const connected = vm.runInContext('(' + A.fnBody(source, 'function qFrontendConnected(') + ')', context);
+  wire();
+  winEvents.keydown({ type: 'keydown', key: 'a', code: 'KeyA', isTrusted: true });
+  A.eq(context.qPressedKeys.size, 1, 'trusted keydown marks Q busy');
+  winEvents.keyup({ type: 'keyup', key: 'a', code: 'KeyA', isTrusted: true });
+  A.eq(context.qPressedKeys.size, 0, 'keyup ends busy without a timeout');
+  winEvents.pointerdown({ type: 'pointerdown', pointerId: 1, isTrusted: true });
+  A.eq(context.qPressedPointers.size, 1, 'pointer down marks Q busy');
+  winEvents.pointerup({ type: 'pointerup', pointerId: 1, isTrusted: true });
+  A.eq(context.qPressedPointers.size, 0, 'pointer up ends busy');
+  winEvents.keydown({ type: 'keydown', key: 'a', code: 'KeyA', isTrusted: false });
+  A.eq(context.qPressedKeys.size, 0, 'synthetic input does not mark Q busy');
+  winEvents.keydown({ type: 'keydown', key: 'a', code: 'KeyA', isTrusted: true });
+  context.document.hidden = true;
+  docEvents.visibilitychange();
+  A.eq(context.qPressedKeys.size, 0, 'hiding the window clears stuck input');
+  A.eq(connected(), true, 'a hidden or minimized window is not a closed station');
+}
+let presenceNow = 10000, lastInteractionAt = 0, frontendConnected = true;
 const presenceLabel = { textContent: '', dataset: {} };
 const presenceRow = { hidden: false, querySelector: () => presenceLabel };
 const presenceList = { querySelector: selector => selector === '[data-q-terminal]' ? presenceRow : null };
@@ -24,17 +47,17 @@ const presenceContext = vm.createContext({
   present: [], crewPortals: [], runningAgents: new Map(), runSeenAt: new Map(),
   activity: () => '', App: { currentAgent: () => null }, agentLive: () => false,
   crewQuery: '', lineTestOnly: () => false, LINE_TEST_TIP: '', lastStageSummary: '',
-  qLastInteractionAt: lastInteractionAt, qLastBusyAt: lastBusyAt, qFrontendConnected: () => frontendConnected,
+  qLastInteractionAt: lastInteractionAt, qPressedKeys: new Set(['KeyA']), qPressedPointers: new Set(), qFrontendConnected: () => frontendConnected,
   qPresenceStatus, Date: { now: () => presenceNow },
   $: selector => selector === '#crew' ? presenceList : null
 });
 const presenceTick = vm.runInContext('(' + A.fnBody(source, 'function crewTick()') + ')', presenceContext);
 presenceTick();
 A.eq(presenceLabel.textContent, 'BUSY', 'crew tick paints the active Q presence state');
-presenceNow = 10001; presenceTick();
-A.eq(presenceLabel.textContent, 'ONLINE', 'crew tick transitions Q to ONLINE after the busy window');
-presenceNow = 90001; presenceTick();
-A.eq(presenceLabel.textContent, 'AWAY', 'crew tick transitions Q to AWAY after 90 seconds');
+presenceContext.qPressedKeys.clear(); presenceNow = 10001; presenceTick();
+A.eq(presenceLabel.textContent, 'IDLE', 'crew tick transitions Q to IDLE after input ends');
+presenceNow = 30001; presenceTick();
+A.eq(presenceLabel.textContent, 'AWAY', 'crew tick transitions Q to AWAY after 30 seconds');
 frontendConnected = false; presenceTick();
 A.eq(presenceLabel.textContent, 'OFFLINE', 'crew tick reports Q offline when the frontend disconnects');
 const levels = { 'Tactical Officer': 2, 'Treasurer': 2, 'Chief Engineer': 3 };

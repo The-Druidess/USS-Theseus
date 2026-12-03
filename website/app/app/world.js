@@ -9895,8 +9895,7 @@ const World = (() => {
   function captainSeatMode(config) {
     if (!config || !config.standInAgentId) return 'q';
     const presence = typeof StationUI !== 'undefined' && StationUI.qPresence ? StationUI.qPresence() : null;
-    if (presence === 'ONLINE' || presence === 'BUSY' || !presence) return 'q';
-    if (presence !== 'AWAY' && presence !== 'OFFLINE') return 'q';
+    if (presence !== 'OFFLINE') return 'q';
     const store = typeof AutonomyStore !== 'undefined' ? AutonomyStore : null;
     const status = store && store.status && store.status();
     const summary = status && status.loaded && store.summary && store.summary();

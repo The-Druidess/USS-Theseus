@@ -56,10 +56,10 @@ function clampTerminalSize(size, limits, viewport) {
   return { width: Math.max(minW, Math.min(width, maxW)), height: Math.max(minH, Math.min(height, maxH)) };
 }
 
-function qPresenceStatus(now, lastInteractionAt, lastBusyAt, connected) {
+function qPresenceStatus(now, lastInteractionAt, busy, connected) {
   if (!connected) return 'OFFLINE';
-  if (Number.isFinite(lastBusyAt) && now - lastBusyAt <= 10000) return 'BUSY';
-  return now - lastInteractionAt > 90000 ? 'AWAY' : 'ONLINE';
+  if (busy) return 'BUSY';
+  return now - lastInteractionAt > 30000 ? 'AWAY' : 'IDLE';
 }
 
 const StationUI = typeof document === 'undefined' ? {} : (() => {
@@ -92,7 +92,8 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
   let crewLiveWired = false;         // the crew-status live listener is registered exactly once
   let qPresenceWired = false;
   let qLastInteractionAt = Date.now();
-  let qLastBusyAt = null;
+  const qPressedKeys = new Set();
+  const qPressedPointers = new Set();
   let repaintAutonomyDial = null;    // GROWTH Tier 3: the open Settings AUTONOMY panel's paint fn (null when closed) — lets an accepted trust offer repaint the EARNED badge live
   // Same idiom for the open Settings PERMISSIONS panel's per-agent APPROVAL list. The list is painted from
   // the live roster, so a SUMMON or a DELETE while the panel is open must repaint it — otherwise it keeps
@@ -1836,7 +1837,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       '<span class="dot on"></span><div class="crew-main">' +
       '<div class="crew-eyebrow" title="Captain and Commander">CAPTAIN</div>' +
       '<div class="crew-name"><span class="crew-title">JUDGE Q</span><span class="crew-room" title="Assigned Bridge clearance level" aria-label="Clearance Level 0">L0</span></div>' +
-      '<div class="crew-status" data-q-presence>ONLINE</div></div>' +
+      '<div class="crew-status" data-q-presence>IDLE</div></div>' +
       '<button type="button" class="crew-dossier crew-interface" aria-label="Open Q interface" data-tip="Open Q interface">INTERFACE</button></li>';
     ul.innerHTML = qRow + ordered.map(({ a, i, roomName, authorityLevel, authorityRole }, order) =>
       '<li class="crew-row" role="button" tabindex="0" aria-label="' + (present.length > 1 ? 'Show sessions with ' + esc(a.name || a.id) + ', ' + esc(roomName) + '; Shift+F10 for the dossier" aria-keyshortcuts="Shift+F10' : 'Open dossier for ' + esc(a.name || a.id) + ', ' + esc(roomName)) + '" data-i="' + i + '" data-agent-id="' + esc(a.id) + '" data-room-name="' + esc(roomName) + '" data-authority-level="' + (authorityLevel == null ? '' : authorityLevel) + '" data-authority-role="' + esc(authorityRole) + '" style="--ci:' + (order + 1) + '">' +
@@ -1957,7 +1958,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       if (!qRow.hidden) visible++;
       const status = qRow.querySelector && qRow.querySelector('[data-q-presence]');
       if (status) {
-        const presence = qPresenceStatus(Date.now(), qLastInteractionAt, qLastBusyAt, qFrontendConnected());
+        const presence = qPresenceStatus(Date.now(), qLastInteractionAt, qPressedKeys.size > 0 || qPressedPointers.size > 0, qFrontendConnected());
         if (status.textContent !== presence) status.textContent = presence;
         if (status.dataset.presence !== presence) status.dataset.presence = presence;
       }
@@ -1980,7 +1981,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
     }
   }
   function qFrontendConnected() {
-    return !document.hidden && !(typeof navigator !== 'undefined' && navigator.onLine === false);
+    return typeof window !== 'undefined' && !window.closed;
   }
   function wireQPresence() {
     if (qPresenceWired || typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -1988,19 +1989,32 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
     const refresh = () => crewTick();
     const humanActivity = ev => {
       if (ev && ev.isTrusted === false) return;
-      if (ev && ev.type === 'keydown' && ['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
-      const now = Date.now();
-      qLastInteractionAt = now;
-      qLastBusyAt = now;
+      if (ev && (ev.type === 'keydown' || ev.type === 'keyup')) {
+        if (['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
+        if (ev.type === 'keydown') qPressedKeys.add(ev.code || ev.key);
+        else qPressedKeys.delete(ev.code || ev.key);
+      } else if (ev && ev.type === 'pointerdown') {
+        qPressedPointers.add(ev.pointerId);
+      } else if (ev && (ev.type === 'pointerup' || ev.type === 'pointercancel')) {
+        qPressedPointers.delete(ev.pointerId);
+      }
+      qLastInteractionAt = Date.now();
+      crewTick();
+    };
+    const clearPressed = () => {
+      qPressedKeys.clear();
+      qPressedPointers.clear();
       crewTick();
     };
     window.addEventListener('pointerdown', humanActivity, true);
+    window.addEventListener('pointerup', humanActivity, true);
+    window.addEventListener('pointercancel', humanActivity, true);
     window.addEventListener('keydown', humanActivity, true);
+    window.addEventListener('keyup', humanActivity, true);
     window.addEventListener('input', humanActivity, true);
-    window.addEventListener('online', refresh);
-    window.addEventListener('offline', refresh);
+    window.addEventListener('blur', clearPressed);
     window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) clearPressed(); else refresh(); });
     window.setInterval(crewTick, 1000);
   }
   // ref-counted so two concurrent runs sharing an agentId (e.g. two hero streams as 'agent') both count, and
@@ -11438,7 +11452,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
   // GROWTH Tier 3: repaint the Settings AUTONOMY panel's EARNED badge if it is open (no-op otherwise — the paint fn
   // queries its own (possibly detached) host nodes, so a closed panel costs nothing). Called after a trust accept.
   const repaintAutonomy = () => { try { if (repaintAutonomyDial) repaintAutonomyDial(); } catch (_) {} };
-  return { init, enter, setRoster, setCrewPortals, leave, clearRunning, runningCount: () => runningAgents.size, isAgentRunning: (id) => agentLive(id), qPresence: () => qPresenceStatus(Date.now(), qLastInteractionAt, qLastBusyAt, qFrontendConnected()), notify, warnIfStationLacksKey, settleNotifs, waitingNotifKeys, seenSession, flashSave, openAgent, refreshCrew: () => crewTick(), refreshCrewRooms, openArcade, toggleTerm, openTerm, showTerm, showAgent, notifsMarkRead, notifsClear, openDesk, closeTerm, rerender, refreshBoard: refreshBoardLive, pokeQuests, setTheme, getTheme, setLook, lookNow, lookOptions, repaintAutonomy, refreshSystems, toggleFamily, familyOf, registerWindow, h, motionRestState };
+  return { init, enter, setRoster, setCrewPortals, leave, clearRunning, runningCount: () => runningAgents.size, isAgentRunning: (id) => agentLive(id), qPresence: () => qPresenceStatus(Date.now(), qLastInteractionAt, qPressedKeys.size > 0 || qPressedPointers.size > 0, qFrontendConnected()), notify, warnIfStationLacksKey, settleNotifs, waitingNotifKeys, seenSession, flashSave, openAgent, refreshCrew: () => crewTick(), refreshCrewRooms, openArcade, toggleTerm, openTerm, showTerm, showAgent, notifsMarkRead, notifsClear, openDesk, closeTerm, rerender, refreshBoard: refreshBoardLive, pokeQuests, setTheme, getTheme, setLook, lookNow, lookOptions, repaintAutonomy, refreshSystems, toggleFamily, familyOf, registerWindow, h, motionRestState };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { visibleTerminalRect, clampTerminalSize };

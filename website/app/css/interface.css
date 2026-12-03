@@ -150,7 +150,7 @@ body {
 #crew .crew-portrait { width: 35px; height: 43px; }
 #crew .crew-portrait img { width: 27px; height: 33px; object-fit: contain; image-rendering: pixelated; }
 #crew .crew-q-row [data-q-presence="BUSY"] { color: var(--gold); }
-#crew .crew-q-row [data-q-presence="ONLINE"] { color: var(--ph-bright); }
+#crew .crew-q-row [data-q-presence="IDLE"] { color: var(--ph-bright); }
 #crew .crew-q-row [data-q-presence="AWAY"] { color: var(--ph-dim); }
 #crew .crew-q-row [data-q-presence="OFFLINE"] { color: var(--ph-dim); opacity: .55; }
 /* SKIN THUMB (AgentPortraits.thumbHTML) — an agent shown by its body wherever a letter used to stand in. The image is
