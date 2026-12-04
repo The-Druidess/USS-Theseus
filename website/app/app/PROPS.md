@@ -194,7 +194,7 @@ Turning is **not** a canvas transform in the general case. The v3/v4 art law bak
 FRONT face and one fixed light (warm KEY high-west, cool SKY rim east) into every draw fn, so a
 rotated desk would swing its monitor — real vertical elevation drawn at `y-12` — out sideways and
 rotate the light with it. Turned views are therefore **authored**, one fn per facing, keyed in the
-same `F` table under a `:` suffix (`F['chair:e']`, `F['chair:n']`, `F['longtable:e']`). `viewAt(id,r)`
+same `F` table under a `:` suffix (`F['red_cushion_chair:e']`, `F['red_cushion_chair:n']`, `F['longtable:e']`). `viewAt(id,r)`
 is the only place that decides what a facing may draw, and `facings(id)` reads the `F` table
 directly, so adding `F['bench:e']` gives the bench that facing with no list to update.
 
@@ -227,7 +227,7 @@ station was full of pool tables and vending machines nobody used.
   kind to a flavour thought; a kind with no entry simply says nothing.
 - **SEAT LAW (2026-08-04): `sit: true` belongs to `kind: 'seat'` and nothing else.** The sit sprite is a
   chair pose, so it may only fire where a seat is actually under the body: the agent's own workstation
-  chair (goal `work`) and the single-tile seat props, STOOL and CHAIR. `planSeat` claims one
+  chair (goal `work`) and the single-tile seat props, STOOL and RED CUSHION CHAIR. `planSeat` claims one
   (`occupiedSeats`), walks the body to an adjacent tile, then renders it ON the seat's tile and sorts the
   seat art just *behind* it. Couch, bed and beanbag carried `sit: true` until 2026-08-04 and read as a
   body parked bolt-upright on the furniture; they are now walk-to-and-STAND-at destinations. `approach`
@@ -277,6 +277,6 @@ belts are walkable floor machinery by contract. `airlock` (a door) and `missionb
   evidence rather than a claim that the later additions were part of that older run.
 - **Stage 4 (later):** conveyor system — `beltH` belt segments + `boxes` that ride them (motion).
 - **Orientation (done 2026-08-17):** `r`/`m` on the doc, R/shift+R/M in REFIT, authored turned views
-  for the chair (all four facings) and the two rectangular tables (see the ORIENTATION section).
+  for the red cushion chair (all four facings) and the two rectangular tables (see the ORIENTATION section).
 - **Possible polish:** turned views for more of the lounge, prop-aware footprint hints, an
   auto-desk-as-real-prop unification with the live-world workstation FSM.

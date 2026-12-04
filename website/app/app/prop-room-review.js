@@ -24,7 +24,7 @@
    for(const {id,face,r,x,y}of positions){const p=add(id,x,y,r);
     if(manifest.props[id].views[face]?.surfaceSupport){const mug=add('mug',p.x+Math.floor(p.w/2),p.y);mug.mount='surface';if(p.h>1){const second=add('mug',p.x,p.y+p.h-1);second.mount='surface';}}
    }
-   add('desk',3,anchorY,0,2,1);add('crate',11,anchorY);add('chair',18,anchorY);
+   add('desk',3,anchorY,0,2,1);add('crate',11,anchorY);add('red_cushion_chair',18,anchorY);
    const station=WorldModel.deserialize(doc),geo=station.projectGeometry(),bake=StationBake.bake(geo),scale=2.5,rendered=geo.props.map(p=>({...p,mount:station.mountOf(p)}));
    cv.width=Math.ceil(geo.W*scale);cv.height=Math.ceil(geo.H*scale);g.setTransform(scale,0,0,scale,0,0);g.clearRect(0,0,geo.W,geo.H);g.drawImage(bake.baseCv,0,0);PropSprites.setCtx(g);PropSprites.setNow(0);PropSprites.setSurfaceLayout(rendered);
    for(const p of rendered)PropSprites.drawShadow(p,p.mount);

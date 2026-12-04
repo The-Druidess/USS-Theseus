@@ -113,11 +113,12 @@ A.ok(rotatables >= 5, 'the catalog has real rotatable props (got ' + rotatables 
 A.ok(sideViews >= 3, 'authored (non-decal) turned views exist (got ' + sideViews + ')');
 
 /* the props this lane authored, named so a deletion is loud rather than silent */
-A.eq(PS.facings('chair'), [0, 1, 2, 3], 'CHAIR turns to all four facings');
+A.eq(PS.facings('red_cushion_chair'), [0, 1, 2, 3], 'RED CUSHION CHAIR turns to all four facings');
+A.eq(PS.facings('chair'), [], 'the retired black chair has no public facings');
 A.eq(PS.facings('loungetable'), [0, 3], 'LOUNGE TABLE offers ONE turn — its two sides are the same picture');
 A.eq(PS.facings('longtable'), [0, 3], 'LONG TABLE offers ONE turn');
 A.eq(PS.footprintAt('longtable', 3), { w: 1, h: 3 }, 'a turned 3x1 table really is 1x3');
-A.eq(PS.footprintAt('chair', 3), { w: 1, h: 1 }, 'a turned chair keeps its box');
+A.eq(PS.footprintAt('red_cushion_chair', 3), { w: 1, h: 1 }, 'a turned red cushion chair keeps its box');
 A.eq(PS.facings('stool'), [0], 'the STOOL is round — it offers no turn at all');
 A.eq(PS.facings('desk'), [0], 'a WORKSTATION never turns (its front is load-bearing)');
 const priorIndustrialTextures = global.IndustrialTextures;
@@ -156,7 +157,7 @@ A.eq(PS.footprintAt('booth', 3), { w: 1, h: 2 }, 'a turned 2x1 booth really is 1
 A.eq(PS.facings('guitar'), [0], 'the GUITAR offers no turn — it is one object on a stand');
 
 /* R must never dead-end: nextFacing walks the prop's own cycle in both directions */
-for (const id of ['chair', 'longtable', 'rug']) {
+for (const id of ['red_cushion_chair', 'longtable', 'rug']) {
   const fs2 = PS.facings(id);
   let r = 0;
   for (let i = 0; i < fs2.length; i++) r = PS.nextFacing(id, r, 1);
@@ -171,7 +172,7 @@ const rid = st.rooms()[0].id;
 st.setFloor && st.setFloor(rid);
 const room = st.roomById(rid).rects[0];
 const bx = room.x1 + 1, by = room.y1 + 1;
-const add = st.addProp({ t: 'chair', x: bx, y: by, w: 1, h: 1, block: true, r: 3 });
+const add = st.addProp({ t: 'red_cushion_chair', x: bx, y: by, w: 1, h: 1, block: true, r: 3 });
 A.ok(add.ok, 'a prop can be placed already turned: ' + JSON.stringify(add));
 A.eq(st.propById(add.id).r, 3, 'the facing is stored on the doc');
 const plain = st.addProp({ t: 'stool', x: bx + 2, y: by, w: 1, h: 1, block: true });
@@ -189,7 +190,7 @@ for (const id of ['red_cushion_chair', 'red_captains_chair', 'simple_red_cushion
   const savedChair = JSON.parse(JSON.stringify(chairState.serialize()));
   const restoredChair = WM.create(WM.migrate ? WM.migrate(savedChair) : savedChair).propById(placed.id);
   A.eq(restoredChair && { t: restoredChair.t, r: restoredChair.r, w: restoredChair.w, h: restoredChair.h },
-    { t: WM.normalizeSeatType(id), r: 3, ...footprint }, id + ' preserves its standardized type, facing, and footprint across save/reload');
+    { t: id, r: 3, ...footprint }, id + ' preserves its actual type, facing, and footprint across save/reload');
 }
 
 const ser = JSON.parse(JSON.stringify(st.serialize ? st.serialize() : st.doc()));

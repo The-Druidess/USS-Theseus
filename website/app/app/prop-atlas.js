@@ -53,7 +53,7 @@
    PropSprites.draw({t:'crate',x:14,y:ground-1,w:2,h:1},false);cadet(g,204,ground*12,false,now);g.restore();
    const v=PropSprites.viewAt(p.id,r),key=v.fn===undefined?'s':['s','w','n','e'][r];
    const ready=PropRemaster.enabled(p.id,key)||((r===1||r===3)&&(PropRemaster.enabled(p.id,'e')||PropRemaster.enabled(p.id,'w')));
-   const accepted=['crate','desk','chair'].includes(p.id)||projection&&['tv','arcade','arcade2','quarters_pooltable'].includes(p.id);
+   const accepted=['crate','desk','red_cushion_chair'].includes(p.id)||projection&&['tv','arcade','arcade2','quarters_pooltable'].includes(p.id);
    c.state.textContent=!ready?'Native fallback':accepted?'Accepted anchor':projection&&revised.has(c.p.id)?'Revised · under visual review':'Camera / scale under correction';c.state.className=accepted?'':'pending';
   }
   requestAnimationFrame(frame);

@@ -38,7 +38,8 @@
   const button=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>Promise.resolve(fn()).catch(e=>{out.textContent=e.stack||String(e);panel.dataset.state='error';});nav.append(b);return b;};
   const capabilityReview=new URLSearchParams(location.search).get('capabilityReview')==='1';
   const seatReview=new URLSearchParams(location.search).get('seatReview')==='1';
-  const reviewViews=seatReview?PropCatalogData.views.filter(v=>['seat','couch','bed'].includes(PropSprites.spec(v.id).use?.kind)):capabilityReview?PropSprites.STARTER.map(id=>PropCatalogData.views.find(v=>v.id===id&&v.face==='s')).filter(Boolean):PropCatalogData.views;
+  const activeCatalogViews=PropCatalogData.views.filter(v=>PropSprites.has(v.id));
+  const reviewViews=seatReview?activeCatalogViews.filter(v=>{const spec=PropSprites.spec(v.id);return spec&&['seat','couch','bed'].includes(spec.use?.kind);}):capabilityReview?PropSprites.STARTER.map(id=>activeCatalogViews.find(v=>v.id===id&&v.face==='s')).filter(Boolean):activeCatalogViews;
   const entries=()=>reviewViews.slice(page*6,page*6+6);
   const wallReview=document.createElement('select');wallReview.setAttribute('aria-label','Wall material review');
   for(const id of Object.keys(WorldModel.WALL_MATERIALS)){const o=document.createElement('option');o.value=id;o.textContent=id;wallReview.append(o);}nav.append(wallReview);

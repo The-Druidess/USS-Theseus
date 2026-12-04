@@ -14,7 +14,7 @@
  const spots=[];
  for(let i=0;i<4;i++){
   const x=1+(i%2)*10,y=2+Math.floor(i/2)*8;
-  for(const[t,px,py]of [['desk',x,y],['chair',x+1,y+2],['plant',x+7,y+2]]){
+  for(const[t,px,py]of [['desk',x,y],['seatchair',x+1,y+2],['plant',x+7,y+2]]){
    // The running demo's saved desks are 2x1; preserve those placed dimensions.
    const f=t==='desk'?{w:2,h:1}:PropSprites.footprintAt(t,0);doc.props.push({id:'study-'+i+'-'+t,t,x:px,y:py,w:f.w,h:f.h,r:0});
   }

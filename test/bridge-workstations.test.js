@@ -5,6 +5,7 @@ const path = require('node:path');
 const { fnBody } = require('./_assert');
 const WM = require('../frontend/app/worldmodel');
 const PropAnchor = require('../frontend/app/propanchor');
+const PropSprites = require('../frontend/app/propsprites');
 
 const station = WM.create();
 const add = opts => {
@@ -13,9 +14,9 @@ const add = opts => {
   return result.id;
 };
 const terminal = add({ t: 'console', x: 4, y: 3, w: 2, h: 1 });
-const chair = add({ t: 'chair', x: 5, y: 4, w: 1, h: 1 });
+const chair = add({ t: 'red_cushion_chair', x: 5, y: 4, w: 1, h: 1 });
 const officerTerminal = add({ t: 'console', x: 7, y: 3, w: 2, h: 1 });
-const officerChair = add({ t: 'chair', x: 8, y: 4, w: 1, h: 1 });
+const officerChair = add({ t: 'red_cushion_chair', x: 8, y: 4, w: 1, h: 1 });
 assert.equal(station.assignDesk(officerTerminal, 'chief').ok, true);
 assert.equal(station.assignPropAgent(officerChair, 'chief').ok, true);
 assert.equal(station.setCommanderSeat({ propId: chair, skin: 'blank', standInAgentId: 'agent', consolePropId: officerTerminal }).ok, false,
@@ -30,15 +31,16 @@ const src = fs.readFileSync(path.join(__dirname, '../frontend/app/world.js'), 'u
 const source = name => fnBody(src, 'function ' + name + '(');
 assert.ok(!source('stepCrewToSeat').includes('function stepAssignedSeat('),
   'the shared assigned-seat step is available to both the crew and captain engines');
-const make = Function('station', 'PropAnchor', `
+const make = Function('station', 'PropAnchor', 'PropSprites', `
   let geo = station.projectGeometry(), commander = null, activity = 'idle', awaitPrompt = false;
-  const T = 12, blocked = new Set(), occupiedSeats = new Set(), SEAT_LIFT = { simple_red_cushion_chair: 2 };
+  const T = 12, blocked = new Set(), occupiedSeats = new Set(), SEAT_LIFT = { red_cushion_chair: 2, simple_red_cushion_chair: 2 };
   const agent = { id: 'agent', agentId: 'agent', px: 0, py: 0, working: false };
   let presence = 'ONLINE', unattended = true, loaded = true;
   const StationUI = { qPresence: () => presence };
   const AutonomyStore = { status: () => ({ loaded }), summary: () => ({ actsUnattended: unattended }) };
   const DATA = { SKINS: { blank: {} } };
   const makeCrewBody = (id, name, color, px, py, skin) => ({ id, name, px, py, skin });
+  ${source('propUse')}
   const bodyForAgent = id => id === agent.id ? agent : null;
   const isWorkstationProp = t => station.capForProp(t) === 'computer';
   function seizeFromIdle(b) {
@@ -72,7 +74,7 @@ const make = Function('station', 'PropAnchor', `
     chairApproach, stepAssignedSeat,
     refreshGeometry: () => { geo = station.projectGeometry(); }
   };
-`)(station, PropAnchor);
+`)(station, PropAnchor, PropSprites);
 
 make.update();
 assert.ok(make.commander() && make.commander().seated, 'Q occupies the captain chair when online');
@@ -130,11 +132,12 @@ const g = station.projectGeometry();
 const realChair = g.props.find(p => p.id === officerChair);
 const realSeat = make.chairApproach(realChair);
 assert.ok(realSeat);
-const deskSeat = Function('geo', 'station', 'PropAnchor', 'blocked', `
+const deskSeat = Function('geo', 'station', 'PropAnchor', 'PropSprites', 'blocked', `
+  ${source('propUse')}
   ${source('chairApproach')}
   ${source('deskSeat')}
   return deskSeat;
-`)(g, station, PropAnchor, new Set());
+`)(g, station, PropAnchor, PropSprites, new Set());
 assert.equal(deskSeat(g.props.find(p => p.id === officerTerminal)).chair.id, officerChair,
   'an assigned workstation resolves the officer’s actual adjacent chair');
 const officer = { id: 'chief', agentId: 'chief', px: 0, py: 0 };

@@ -2663,7 +2663,7 @@ const World = (() => {
      feet-planted (squat-like, sit≈stand height), so a lift that lands the FEET on the pad crown reads
      as standing on the stool (Andrew, skeleton). At 4/2 the butt still reaches the pad while the
      drawSeatFront sliver swallows the planted feet/ankles — the legs read as dropping behind the seat. */
-  const SEAT_LIFT = { stool: 4, chair: 2 };
+  const SEAT_LIFT = { stool: 4 };
   /* ---------- SIDE SEATS (2026-08-17) ----------
      The RECLINER pair is the first seat in the catalog drawn in PROFILE, and the couch's sit render —
      the whole prop sorted IN FRONT of the sitter, so a tall sofa back occludes the legs — hid it
@@ -6164,11 +6164,9 @@ const World = (() => {
     // one chair art everywhere: seats route through the canonical prop renderer (old F_chair = fallback)
     function drawSeatChair(tx, ty, cx) {
       const sx = (cx == null ? tx : cx);   // fractional x centres the chair on an even-width desk
-      /* A WORKSTATION SEAT USES ITS OWN ART. 'seatchair' is the glow-up chair; it is not in the CATALOG,
-         so the PLACEABLE chair prop keeps its shipped art. Falls back to 'chair' if absent, which is what
-         every station saved before this existed still renders. */
+      /* The workstation seat uses its dedicated internal art; it is not a placeable catalog prop. */
       const seatT = (typeof PropSprites !== 'undefined' && PropSprites.has('seatchair')) ? 'seatchair'
-                  : (typeof PropSprites !== 'undefined' && PropSprites.has('chair')) ? 'chair' : null;
+                  : null;
       if (seatT) {
         PropSprites.setCtx(ctx); PropSprites.setNow(now);
         drawLitProp({ t: seatT, x: sx, y: ty, w: 1, h: 1 }, false);

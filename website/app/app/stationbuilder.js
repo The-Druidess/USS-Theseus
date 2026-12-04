@@ -912,7 +912,7 @@
     'big screen': 'bigscreen', projector: 'bigscreen', monitor: 'screens', monitors: 'screens', computer: 'console', pc: 'console', workstation: 'console', 'computer desk': 'console', 'poker table': 'pokertable', 'card table': 'pokertable',
     workbench: 'bench', 'terminal bench': 'bench', 'bar stool': 'stool', 'hologram pet': 'holopet', pet: 'holopet', globe: 'plasmaglobe', 'plasma ball': 'plasmaglobe', 'server rack': 'rack', server: 'gigs_servercart', board: 'whiteboard',
     box: 'boxes', 'tool box': 'toolbox', vent: 'industrial_floorvent', partition: 'industrial_partition', 'room divider': 'industrial_partition', divider: 'industrial_partition', planter: 'industrial_planter',
-    bench: 'industrial_bench', 'park bench': 'industrial_bench', 'office chair': 'chair', counter: 'bar', 'cryo pod': 'cryopod', 'model ship': 'modelship', 'mission board': 'missionboard', 'trophy case': 'trophycase' };
+    bench: 'industrial_bench', 'park bench': 'industrial_bench', chair: 'red_cushion_chair', 'office chair': 'red_cushion_chair', counter: 'bar', 'cryo pod': 'cryopod', 'model ship': 'modelship', 'mission board': 'missionboard', 'trophy case': 'trophycase' };
   const NOT_PIECE = /^(intake|bay|outbox|filter|merger|splitter|joiner|loop|airlock)$/;
   const NUM_WORDS = { a: 1, an: 1, one: 1, another: 1, two: 2, pair: 2, couple: 2, three: 3, few: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8 };
   function pieceIndex(env) {

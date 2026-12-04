@@ -38,8 +38,8 @@
       ] },
     meeting: { name: 'a meeting table', about: 'a long table with chairs and a whiteboard', words: ['meeting', 'meetings', 'conference', 'planning', 'standup', 'huddle'],
       sets: [
-        { w: 7, h: 5, pieces: [['whiteboard', 1, 0], ['plant', 6, 0], ['chair', 2, 1], ['chair', 4, 1], ['chair', 1, 2, 3], ['longtable', 2, 2], ['chair', 5, 2, 1], ['chair', 3, 3, 2]] },
-        { w: 5, h: 3, pieces: [['chair', 0, 1, 3], ['longtable', 1, 1], ['chair', 4, 1, 1], ['plant', 4, 0]] },
+        { w: 7, h: 5, pieces: [['whiteboard', 1, 0], ['plant', 6, 0], ['red_cushion_chair', 2, 1], ['red_cushion_chair', 4, 1], ['red_cushion_chair', 1, 2, 3], ['longtable', 2, 2], ['red_cushion_chair', 5, 2, 1], ['red_cushion_chair', 3, 3, 2]] },
+        { w: 5, h: 3, pieces: [['red_cushion_chair', 0, 1, 3], ['longtable', 1, 1], ['red_cushion_chair', 4, 1, 1], ['plant', 4, 0]] },
       ] },
     cafe: { name: 'a café corner', about: 'a bar with stools, coffee, a fridge and a table', words: ['coffee', 'kitchen', 'bar', 'snacks', 'food', 'break', 'breakroom', 'cafe'],
       sets: [
@@ -165,8 +165,8 @@
     meeting: { name: 'a meeting room', about: 'a long table with chairs, a big screen, coffee', kind: 'hab', deck: { style: 'indigo', mat: 'panel' }, walls: { mat: 'panelled' },
       feature: { left: ['plant'], centre: ['bigscreen'], right: ['plant'] },
       centre: [
-        { w: 9, h: 4, pieces: [['chair', 1, 0], ['chair', 4, 0], ['chair', 7, 0], ['longtable', 0, 1], ['longtable', 3, 1], ['longtable', 6, 1], ['chair', 1, 2, 2], ['chair', 4, 2, 2], ['chair', 7, 2, 2]] },
-        { w: 5, h: 3, pieces: [['chair', 0, 1, 3], ['longtable', 1, 1], ['chair', 4, 1, 1]] }],
+        { w: 9, h: 4, pieces: [['red_cushion_chair', 1, 0], ['red_cushion_chair', 4, 0], ['red_cushion_chair', 7, 0], ['longtable', 0, 1], ['longtable', 3, 1], ['longtable', 6, 1], ['red_cushion_chair', 1, 2, 2], ['red_cushion_chair', 4, 2, 2], ['red_cushion_chair', 7, 2, 2]] },
+        { w: 5, h: 3, pieces: [['red_cushion_chair', 0, 1, 3], ['longtable', 1, 1], ['red_cushion_chair', 4, 1, 1]] }],
       corners: ['tallplant', 'tallplant', 'plant', 'plant'], sides: ['coffee', 'screens', 'whiteboard'] },
     lab: { name: 'a lab', about: 'a vat, specimen tubes, incubators, core lenses, a lab desk and a sample cart', kind: 'lab', deck: { style: 'sterile', mat: 'tile' }, walls: { mat: 'service' },
       feature: { left: ['vat', 'tube'], centre: ['research_corelens', 'research_trendpillar', 'research_corelens'], right: ['incubator', 'incubator'] },

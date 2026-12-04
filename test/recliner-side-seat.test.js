@@ -78,8 +78,8 @@ for (const t of ['recliner', 'recliner_r']) {
   A.eq(stray.length, 0, t + ': every rect the seat front paints is one the base pass paints too (no divergent copy to ghost)');
 }
 
-/* the stool/chair sliver is a different mechanism and must not have been swept into the new branch */
-for (const t of ['stool', 'chair']) {
+/* the stool sliver is a different mechanism and must not have been swept into the new branch */
+for (const t of ['stool']) {
   const ctx = recorder();
   PS.setCtx(ctx); PS.setNow(0);
   PS.drawSeatFront({ t, x: TX, y: TY, w: 1, h: 1 });

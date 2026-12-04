@@ -126,7 +126,7 @@ A.eq(PropSprites.spec('arcade').use.sit, false, 'arcade is stand-and-play (sit:f
       seat is couch-kind, so planCouchSit + world.js SIDE_SEAT own its anchor, facing and occlusion, and
       test/recliner-side-seat.test.js is what locks that. Flipping a recliner true would reopen exactly
       the bed/sofa route this law closed and change nothing on screen. */
-const SITTABLE = new Set(['stool', 'chair', 'dinerchair', 'podchair', 'red_cushion_chair', 'red_captains_chair', 'simple_red_cushion_chair']);
+const SITTABLE = new Set(['stool', 'dinerchair', 'podchair', 'red_cushion_chair', 'red_captains_chair', 'simple_red_cushion_chair']);
 for (const sp of PropSprites.CATALOG) {
   if (!sp.use) continue;
   A.eq(!!sp.use.sit, SITTABLE.has(sp.id), 'SEAT LAW: ' + sp.id + '.use.sit === ' + SITTABLE.has(sp.id));

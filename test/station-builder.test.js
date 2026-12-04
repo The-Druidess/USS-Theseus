@@ -1573,26 +1573,26 @@ for (const c of T.catalog) {
     const desk = st.props().find(p => M.capForProp(p.t) === 'computer' && p.x === 34), table = st.props().find(p => p.t === 'longtable');
     const TW = table.w || 1, TH = table.h || 1;
     // a chair on the desk's seat is refused, whoever would sit there
-    const onSeat = SB.planEdit(st.serialize(), { refit: [{ op: 'place', t: 'chair', x: desk.x, y: desk.y + (desk.h || 1) }] }, E);
-    A.ok(!onSeat.ok && /^The simple red cushion chair at \(\d+, \d+\) would stand on the seat of the console at \(34, 1\): a desk draws its own chair when an agent works it, so its seat row stays clear\. Never place a chair at a desk/.test(onSeat.error), 'a chair on a desk\'s seat is refused: ' + (onSeat.error || 'NOT REFUSED').slice(0, 140));
+    const onSeat = SB.planEdit(st.serialize(), { refit: [{ op: 'place', t: 'red_cushion_chair', x: desk.x, y: desk.y + (desk.h || 1) }] }, E);
+    A.ok(!onSeat.ok && /^The red cushion chair at \(\d+, \d+\) would stand on the seat of the console at \(34, 1\): a desk draws its own chair when an agent works it, so its seat row stays clear\. Never place a chair at a desk/.test(onSeat.error), 'a chair on a desk\'s seat is refused: ' + (onSeat.error || 'NOT REFUSED').slice(0, 140));
     // toward: the builder turns a chair to face its table from every side (west of it faces east, east faces west …)
     const around = [['W', table.x - 1, table.y, 3], ['E', table.x + TW, table.y, 1], ['N', table.x, table.y - 1, 0], ['S', table.x, table.y + TH, 2]];
-    const faced = SB.planEdit(st.serialize(), { refit: around.map(([k, x, y]) => ({ op: 'place', t: 'chair', x, y, toward: table.id, as: 'c' + k })) }, E);
+    const faced = SB.planEdit(st.serialize(), { refit: around.map(([k, x, y]) => ({ op: 'place', t: 'red_cushion_chair', x, y, toward: table.id, as: 'c' + k })) }, E);
     A.ok(faced.ok && SB.apply(st, faced.plan, E).ok, 'four chairs placed toward the table (' + (faced.error || 'ok') + ')');
-    for (const [k, x, y, r] of around) { const c = st.props().find(p => p.t === M.CHAIR_TYPE && p.x === x && p.y === y); A.ok(c && ((c.r | 0) & 3) === r, 'the chair ' + k + ' of the table faces it (r ' + (c && c.r) + ', wanted ' + r + ')'); }
+    for (const [k, x, y, r] of around) { const c = st.props().find(p => p.t === 'red_cushion_chair' && p.x === x && p.y === y); A.ok(c && ((c.r | 0) & 3) === r, 'the chair ' + k + ' of the table faces it (r ' + (c && c.r) + ', wanted ' + r + ')'); }
     // a chair turned away is seen, and turned back toward its table
-    const west = st.props().find(p => p.t === M.CHAIR_TYPE && p.x === table.x - 1);
+    const west = st.props().find(p => p.t === 'red_cushion_chair' && p.x === table.x - 1);
     A.ok(st.faceProp(west.id, 1).ok, 'a chair turned away by hand');
     const det = SB.mapOf(st.serialize(), E, { room: 'Den' });
-    A.ok(det.ok && det.map.issues.some(s => new RegExp('^the simple red cushion chair at \\(' + west.x + ', ' + west.y + '\\) faces west, away from the long table beside it').test(s)), 'station.map { room } sees the chair turned away: ' + JSON.stringify(det.ok && det.map.issues));
+    A.ok(det.ok && det.map.issues.some(s => new RegExp('^the red cushion chair at \\(' + west.x + ', ' + west.y + '\\) faces west, away from the long table beside it').test(s)), 'station.map { room } sees the chair turned away: ' + JSON.stringify(det.ok && det.map.issues));
     const back = SB.planEdit(st.serialize(), { refit: [{ op: 'rotate', prop: west.id, toward: table.id }] }, E);
     A.ok(back.ok && SB.apply(st, back.plan, E).ok && ((st.propById(west.id).r | 0) & 3) === 3, 'rotate toward turns it back to face the table');
     // a chair that already stood on a desk's seat (an old office) goes when the desk gets its agent
-    A.ok(st.addProp({ t: 'chair', x: desk.x, y: desk.y + (desk.h || 1), w: 1, h: 1, block: true }).ok, 'an old office chair on the desk\'s seat');
+    A.ok(st.addProp({ t: 'red_cushion_chair', x: desk.x, y: desk.y + (desk.h || 1), w: 1, h: 1, block: true }).ok, 'an old office chair on the desk\'s seat');
     const det2 = SB.mapOf(st.serialize(), E, { room: 'Den' });
-    A.ok(det2.ok && det2.map.issues.some(s => /^the simple red cushion chair at \(\d+, \d+\) stands on the seat of the console at \(34, 1\): a desk draws its own chair when an agent works it, so that makes two chairs\. Take it up\.$/.test(s)), 'station.map { room } sees the chair on the desk\'s seat');
+    A.ok(det2.ok && det2.map.issues.some(s => /^the red cushion chair at \(\d+, \d+\) stands on the seat of the console at \(34, 1\): a desk draws its own chair when an agent works it, so that makes two chairs\. Take it up\.$/.test(s)), 'station.map { room } sees the chair on the desk\'s seat');
     const seat = SB.planEdit(st.serialize(), { refit: [{ op: 'agent', prop: desk.id, agent: 'rex' }] }, E);
-    A.ok(seat.ok && /is REX's \(the simple red cushion chair at \(\d+, \d+\) removed: the desk brings its own chair\)/.test(seat.plan.summary) && SB.apply(st, seat.plan, E).ok && !st.props().some(p => p.t === M.CHAIR_TYPE && p.x === desk.x && p.y === desk.y + (desk.h || 1)), 'staffing the desk takes the extra chair away: ' + (seat.ok ? seat.plan.summary.slice(0, 160) : seat.error));
+    A.ok(seat.ok && /is REX's \(the red cushion chair at \(\d+, \d+\) removed: the desk brings its own chair\)/.test(seat.plan.summary) && SB.apply(st, seat.plan, E).ok && !st.props().some(p => p.t === 'red_cushion_chair' && p.x === desk.x && p.y === desk.y + (desk.h || 1)), 'staffing the desk takes the extra chair away: ' + (seat.ok ? seat.plan.summary.slice(0, 160) : seat.error));
     // the office style leaves every desk's seat clear, and automatic placement never takes one
     const office = SB.planEdit(st.serialize(), { refurnish: { room: 'Den', style: 'office' } }, E);
     A.ok(office.ok && SB.apply(st, office.plan, E).ok, 'the den furnished as an office (' + (office.error || 'ok') + ')');
@@ -1601,7 +1601,7 @@ for (const c of T.catalog) {
     for (const p of st.props()) if (st.roomAt(p.x, p.y) === den.id && M.capForProp(p.t) === 'computer') for (let x = p.x; x < p.x + (p.w || 1); x++) seats.push([x, p.y + (p.h || 1)]);
     A.ok(seats.length > 0 && seats.every(([x, y]) => { const id = st.propAt(x, y), q = id && st.propById(id); return !q || q.block === false; }), 'every office desk keeps its seat clear (' + seats.length + ' seat tiles)');
     const more = SB.planEdit(st.serialize(), { add: { room: den.name, pieces: ['six chairs'] } }, E);
-    A.ok(!more.ok || (SB.apply(st, more.plan, E).ok && seats.every(([x, y]) => { const id = st.propAt(x, y), q = id && st.propById(id); return !q || q.t !== M.CHAIR_TYPE; })), 'chairs added to the room never land on a desk\'s seat');
+    A.ok(!more.ok || (SB.apply(st, more.plan, E).ok && seats.every(([x, y]) => { const id = st.propAt(x, y), q = id && st.propById(id); return !q || q.t !== 'red_cushion_chair'; })), 'chairs added to the room never land on a desk\'s seat');
     for (let i = 0; i < 20 && snap(st) !== before && st.canUndo(); i++) st.undo();
     A.eq(snap(st), before, 'undo takes it all back');
   }
@@ -1614,13 +1614,13 @@ for (const c of T.catalog) {
     A.ok(base.ok && SB.apply(st, base.plan, E).ok, 'a room for the table (' + (base.error || 'ok') + ')');
     const TW = (E.PropSprites.spec('longtable') || {}).w || 1, tx = 28, ty = 5;
     // the model's usual mistake: r read as "the side it stands on", so west chair r 1, east chair r 3, chairs first
-    const wrong = [{ op: 'place', t: 'chair', x: tx - 1, y: ty, r: 1 }, { op: 'place', t: 'chair', x: tx + TW, y: ty, r: 3 }, { op: 'place', t: 'chair', x: tx, y: ty - 1, r: 2 }, { op: 'place', t: 'chair', x: tx, y: ty + 1, r: 0 },
-      { op: 'place', t: 'chair', x: tx + 8, y: ty, r: 1 }, { op: 'place', t: 'longtable', x: tx, y: ty }];
+    const wrong = [{ op: 'place', t: 'red_cushion_chair', x: tx - 1, y: ty, r: 1 }, { op: 'place', t: 'red_cushion_chair', x: tx + TW, y: ty, r: 3 }, { op: 'place', t: 'red_cushion_chair', x: tx, y: ty - 1, r: 2 }, { op: 'place', t: 'red_cushion_chair', x: tx, y: ty + 1, r: 0 },
+      { op: 'place', t: 'red_cushion_chair', x: tx + 8, y: ty, r: 1 }, { op: 'place', t: 'longtable', x: tx, y: ty }];
     const p = SB.planEdit(st.serialize(), { refit: wrong }, E);
     A.ok(p.ok, 'chairs placed backwards round a table still plan (' + (p.error || 'ok') + ')');
-    A.ok(p.ok && /1\. a chair at \(27, 5\) in DEN, facing east \(turned to face the long table beside it\)/.test(p.plan.summary) && /2\. a chair at \(\d+, 5\) in DEN, facing west \(turned to face the long table beside it\)/.test(p.plan.summary)
-      && /3\. a chair at \(28, 4\) in DEN, facing south \(turned to face the long table beside it\)/.test(p.plan.summary) && /4\. a chair at \(28, 6\) in DEN, facing north \(turned to face the long table beside it\)/.test(p.plan.summary)
-      && /5\. a chair at \(36, 5\) in DEN, facing west;/.test(p.plan.summary),'the summary says each chair was turned to face the table, and the free one keeps its r: ' + (p.ok ? p.plan.summary.slice(0, 420) : p.error));
+    A.ok(p.ok && /1\. a red cushion chair at \(27, 5\) in DEN, facing east \(turned to face the long table beside it\)/.test(p.plan.summary) && /2\. a red cushion chair at \(\d+, 5\) in DEN, facing west \(turned to face the long table beside it\)/.test(p.plan.summary)
+      && /3\. a red cushion chair at \(28, 4\) in DEN, facing south \(turned to face the long table beside it\)/.test(p.plan.summary) && /4\. a red cushion chair at \(28, 6\) in DEN, facing north \(turned to face the long table beside it\)/.test(p.plan.summary)
+      && /5\. a red cushion chair at \(36, 5\) in DEN, facing west;/.test(p.plan.summary),'the summary says each chair was turned to face the table, and the free one keeps its r: ' + (p.ok ? p.plan.summary.slice(0, 420) : p.error));
     A.ok(p.ok && SB.apply(st, p.plan, E).ok, 'and it builds exactly as planned');
     const faceAt = (x, y) => { const id = st.propAt(x, y), c = id && st.propById(id); return c ? (c.r | 0) & 3 : -1; };
     A.eq([faceAt(tx - 1, ty), faceAt(tx + TW, ty), faceAt(tx, ty - 1), faceAt(tx, ty + 1), faceAt(tx + 8, ty)].join(','), '3,1,0,2,1', 'every chair at the table faces it (east, west, south, north); the free chair faces west as told');
@@ -1685,10 +1685,10 @@ for (const c of T.catalog) {
     const det = SB.mapOf(st.serialize(), E, { room: 'Den' }), pc = det.ok ? det.map.pieces : [];
     A.ok(pc.find(p => p.x === 28 && p.y === 8).faces === 'west' && pc.find(p => p.x === 28 && p.y === 5).faces === 'east', 'the room detail says which way each faces (a flipped one too)');
     // one facing straight into the wall is seen
-    const wall = SB.planEdit(st.serialize(), { refit: [{ op: 'place', t: 'recliner', x: 24, y: 2 }, { op: 'place', t: 'chair', x: 30, y: 10, r: 0 }] }, E);
+    const wall = SB.planEdit(st.serialize(), { refit: [{ op: 'place', t: 'recliner', x: 24, y: 2 }, { op: 'place', t: 'red_cushion_chair', x: 30, y: 10, r: 0 }] }, E);
     A.ok(wall.ok && SB.apply(st, wall.plan, E).ok, 'a recliner set west against the west wall, a chair south against the south wall');
     const iss = (SB.mapOf(st.serialize(), E, { room: 'Den' }).map || {}).issues || [];
-    A.ok(iss.some(s => /^the recliner at \(24, 2\) faces west, straight into the wall: turn it to face the room/.test(s)) && iss.some(s => /^the simple red cushion chair at \(30, 10\) faces south, straight into the wall/.test(s)), 'station.map { room } sees both facing the wall: ' + JSON.stringify(iss));
+    A.ok(iss.some(s => /^the recliner at \(24, 2\) faces west, straight into the wall: turn it to face the room/.test(s)) && iss.some(s => /^the red cushion chair at \(30, 10\) faces south, straight into the wall/.test(s)), 'station.map { room } sees both facing the wall: ' + JSON.stringify(iss));
     for (let i = 0; i < 20 && snap(st) !== before && st.canUndo(); i++) st.undo();
     A.eq(snap(st), before, 'undo takes it all back');
     // the styles' recliners face into their sets: the lounges' and the den's toward the middle, the library pair each other

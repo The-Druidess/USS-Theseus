@@ -10,7 +10,8 @@
     }
     return;
   }
-  const $ = id => document.getElementById(id), data = PropCatalogData, F = PropCatalogFixture;
+  const $ = id => document.getElementById(id), F = PropCatalogFixture;
+  const data = { ...PropCatalogData, views: PropCatalogData.views.filter(v => PropSprites.has(v.id)) };
   const ctx = cv.getContext('2d'), visited = new Set();
   const filters = { category: query.get('category') || '', search: query.get('q') || '', facing: query.get('facing') || '', mount: query.get('mount') || '', page: Number(query.get('page')) || 0 };
   let powered = false, moving = false, outlines = false, scale = 2, requestedScale='fit', room = null, frame = 0, selected = null;

@@ -2,9 +2,10 @@
 const fs = require('fs'), path = require('path'), A = require('./_assert');
 const WM = require('../frontend/app/worldmodel');
 const PA = require('../frontend/app/propanchor');
+const PropSprites = require('../frontend/app/propsprites');
 const src = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'app', 'world.js'), 'utf8');
 const st = WM.create();
-const chair = st.addProp({ t: 'chair', x: 4, y: 4, w: 1, h: 1 });
+const chair = st.addProp({ t: WM.CHAIR_TYPE, x: 4, y: 4, w: 1, h: 1 });
 A.ok(chair.ok, 'fixture chair placed');
 A.ok(!st.setCommanderSeat({ propId: 'missing', skin: 'blank' }).ok, 'missing seat refused');
 A.ok(!st.setCommanderSeat({ propId: chair.id, skin: '' }).ok, 'empty skin refused');
@@ -12,13 +13,14 @@ A.ok(st.setCommanderSeat({ propId: chair.id, skin: 'blank' }).ok, 'Commander bin
 const saved = st.serialize();
 A.eq(saved.meta.commander, { propId: chair.id, skin: 'blank' }, 'binding survives serialization');
 const seats = new Set(), warnings = [];
-const runtime = Function('station', 'DATA', 'PropAnchor', 'occupiedSeats', 'console', `
+const runtime = Function('station', 'DATA', 'PropAnchor', 'PropSprites', 'occupiedSeats', 'console', `
 let commander = null, geo;
 const T = 12, SEAT_LIFT = { simple_red_cushion_chair: 2 };
 const makeCrewBody = (id, name, color, px, py, skin) => ({ id, name, color, px, py, skin, working: false });
+${A.fnBody(src, 'function propUse(')}
 ${A.fnBody(src, 'function syncCommander(')}
 return g => { geo = g; syncCommander(); return commander; };
-`)(st, { SKINS: { blank: {}, robot: {} } }, PA, seats, { warn: (...args) => warnings.push(args) });
+`)(st, { SKINS: { blank: {}, robot: {} } }, PA, PropSprites, seats, { warn: (...args) => warnings.push(args) });
 const geo = () => st.projectGeometry();
 let b = runtime(geo());
 A.eq([b.name, b.agentId, b.seated, b.sitting, b.working], ['COMMANDER', null, true, true, false], 'human is seated, never an AI worker');
@@ -83,7 +85,7 @@ for (const direction of ['south', 'south-east', 'east', 'north-east', 'north', '
   A.eq([png.readUInt32BE(16), png.readUInt32BE(20)], [176, 176], 'approved canvas ' + direction);
   A.ok(png.equals(fs.readFileSync(path.join(__dirname, '..', 'website', 'app', relative))), 'website throne parity ' + direction);
 }
-for (const seatType of ['chair', 'simple_red_cushion_chair', 'red_captains_chair']) {
+for (const seatType of ['red_cushion_chair', 'simple_red_cushion_chair', 'red_captains_chair']) {
   A.ok(throne.image(Object.assign(q, { seatType })), 'Q always uses his specific throne regardless of the underlying seat type');
 }
 A.ok(src.includes('commander.usingProp === p.id && commanderThroneImage(commander)) continue'), 'native base and foreground skipped only for ready Q throne');

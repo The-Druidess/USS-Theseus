@@ -2,48 +2,60 @@
 const fs = require('fs'), path = require('path');
 const { createHash } = require('node:crypto');
 const A = require('./_assert'), WM = require('../frontend/app/worldmodel');
-const replaced = ['chair', 'stool', 'dinerchair', 'podchair', 'red_cushion_chair', 'red_captains_chair', 'simple_red_cushion_chair'];
+const PropSprites = require('../frontend/app/propsprites');
+const seats = ['stool', 'dinerchair', 'podchair', 'red_cushion_chair', 'red_captains_chair', 'simple_red_cushion_chair'];
 const retained = ['couch', 'booth', 'industrial_bench', 'recliner', 'recliner_r', 'console', 'bench'];
 const doc = WM.defaultDoc(1);
-doc.props = [...replaced, ...retained].map((t, index) => ({
+doc.props = [...seats, ...retained].map((t, index) => ({
   id: 'p' + (index + 2), t, x: index, y: 4, w: 1, h: 1, r: index % 4, m: 1
 }));
-doc.meta.commander = { propId: 'p2', skin: 'blank' };
+doc.meta.commander = { propId: 'p7', skin: 'blank' };
 const before = JSON.stringify(doc);
 const loaded = WM.deserialize(doc);
 const saved = loaded.serialize();
 A.eq(JSON.stringify(doc), before, 'deserialization does not mutate the source save');
 saved.props.forEach((p, index) => {
-  A.eq(p.t, index < replaced.length ? WM.CHAIR_TYPE : retained[index - replaced.length], 'only individual seats are replaced: ' + doc.props[index].t);
+  A.eq(p.t, doc.props[index].t, 'deserialization preserves the actual prop type: ' + doc.props[index].t);
   A.eq([p.id, p.x, p.y, p.w, p.h, p.r || 0, p.m], [doc.props[index].id, index, 4, 1, 1, index % 4, 1], 'placement and orientation are unchanged');
 });
 A.eq(saved.meta.commander, doc.meta.commander, 'Commander binding retained');
-A.ok(loaded.setCommanderSeat(saved.meta.commander).ok, 'Commander can still use the migrated chair');
+A.ok(loaded.setCommanderSeat(saved.meta.commander).ok, 'Commander can still use its simple red chair');
 A.eq(WM.deserialize(saved).serialize(), saved, 'migration is idempotent');
-for (const t of replaced) {
+const legacy = WM.defaultDoc(1);
+legacy.props = [{ id: 'legacy-chair', t: 'chair', x: 3, y: 4, w: 1, h: 1 }];
+A.eq(WM.deserialize(legacy).serialize().props[0].t, 'red_cushion_chair', 'legacy black chair saves migrate to the red cushion chair');
+const legacyStation = WM.create();
+const legacyPlacement = legacyStation.addProp({ t: 'chair', x: 3, y: 4, w: 1, h: 1 });
+A.ok(legacyPlacement.ok, 'legacy chair placements remain load-compatible');
+A.eq(legacyStation.propById(legacyPlacement.id).t, 'red_cushion_chair', 'legacy placements are stored as red cushion chairs');
+A.eq(PropSprites.CATALOG.some(prop => prop.id === 'chair'), false, 'the retired chair is absent from the public prop catalog');
+A.eq(PropSprites.facings('chair'), [], 'the retired chair has no public facing options');
+A.eq(PropSprites.has('chair'), false, 'the retired chair is not in the public sprite catalog');
+A.eq(PropSprites.spec('chair'), null, 'the retired chair has no public catalog rule');
+for (const t of seats) {
   const station = WM.create();
   const result = station.addProp({ t, x: 4, y: 4, w: 1, h: 1, r: 3, m: 1 });
   A.ok(result.ok, t + ' placement succeeds');
   const prop = station.props()[0];
-  A.eq(prop.t, WM.CHAIR_TYPE, t + ' new placements use the simple red chair');
+  A.eq(prop.t, t, t + ' placement keeps its actual type');
   A.eq([prop.r, prop.m], [3, 1], 'new placement keeps orientation');
   station.undo();
   A.eq(station.props(), [], 'undo removes the chair');
   station.redo();
-  A.eq(station.props()[0].t, WM.CHAIR_TYPE, 'redo retains standardized chair');
+  A.eq(station.props()[0].t, t, 'redo retains the actual chair type');
 }
 const world = fs.readFileSync(path.join(__dirname, '../frontend/app/world.js'), 'utf8');
 const drawChair = A.fnBody(world, 'function drawSeatChair(');
 const draws = [];
 const wrapped = Function('PropSprites', 'F_chair', 'drawLitProp', `let ctx={}, now=0; ${drawChair}; return drawSeatChair;`)(
-  { has: id => id === WM.CHAIR_TYPE, setCtx() {}, setNow() {} },
+  { has: id => id === 'red_cushion_chair', setCtx() {}, setNow() {} },
   () => { throw new Error('legacy chair should not render'); },
   prop => draws.push(prop)
 );
 for (const [face, rotation] of [['south', 0], ['west', 1], ['north', 2], ['east', 3]]) {
   wrapped(3, 4, 3.5, 4, face);
   const prop = draws.at(-1);
-  A.eq([prop.t, prop.x, prop.y, prop.r], [WM.CHAIR_TYPE, 3.5, 4, rotation], 'workstation chair preserves ' + face + ' facing and centered seat anchor');
+  A.eq([prop.t, prop.x, prop.y, prop.r], ['red_cushion_chair', 3.5, 4, rotation], 'workstation chair uses red cushion art and preserves ' + face + ' facing and centered seat anchor');
 }
 const sprites = fs.readFileSync(path.join(__dirname, '../frontend/app/propsprites.js'), 'utf8');
 const clips = [], overlays = [];
@@ -58,6 +70,11 @@ for (let r = 0; r < 4; r++) {
   front(prop);
   A.eq(clips.at(-1), [48, 66, 12, 3], 'seat foreground is clipped to the near rim');
   A.eq(overlays.at(-1), prop, 'seat foreground reuses the same artwork, facing, and mirror');
+}
+for (const t of ['dinerchair', 'podchair', 'red_cushion_chair', 'red_captains_chair']) {
+  const prop = { t, x: 4, y: 5, w: 1, h: 1 };
+  front(prop);
+  A.eq(overlays.at(-1), prop, t + ' keeps its own art in front of a seated body');
 }
 for (const set of ['approved-sheet', 'projection-correction']) {
   const manifest = require('../frontend/assets/industrial/' + set + '/manifest.json');

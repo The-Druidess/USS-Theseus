@@ -10974,7 +10974,6 @@ const PropSprites = (() => {
     // claims it, walks the body to an adjacent tile, then RENDERS the body on the seat's own tile — the
     // one case where a sit pose is true, because there is a seat underneath it.
     { id: "stool", label: "STOOL", cat: "decor", tier: "cosmetic", w: 1, h: 1, animated: true, blocks: true, use: { kind: 'seat', sit: true, approach: 'auto' } },
-    { id: "chair", label: "CHAIR", cat: "decor", tier: "cosmetic", w: 1, h: 1, animated: true, blocks: true, use: { kind: 'seat', sit: true, approach: 'auto' } },
     // TABLES (2026-07-26) — the catalog had hero surfaces and nothing in between, so every small object
     // had to be parked on the deck. `surface: true` is what a mount:"surface" / stack:true prop may be
     // placed ON. See the MOUNT AXIS note above the catalog for what those two flags mean.
@@ -11103,13 +11102,14 @@ const PropSprites = (() => {
     footprintMigration:{from:{w:7,h:4},to:{w:5,h:3},dx:1,dy:1} });
   const projectionCatalog = () => typeof PropRemaster !== 'undefined' && typeof PropRemaster.isProjection==='function' && PropRemaster.isProjection();
   const spec = id => id === 'bridge_tacticaltable' && projectionCatalog() ? compactTactical : BY_ID[id] || null;
-  const has = id => !!F[id];
+  const RETIRED_TYPES = new Set(['chair']);
+  const has = id => !RETIRED_TYPES.has(id) && !!F[id];
 
   /* ---- ORIENTATION eligibility + AUTHORED TURNED VIEWS ---------------------------------------
      A prop that is not a floor decal turns ONLY where a view was drawn for that facing. Views live
      in the same F table under a `:` suffix, which no catalog id can collide with:
 
-       F['chair']       r=0  SOUTH — faces the room. Every prop has this one.
+       F['chair']       r=0  SOUTH — private legacy art retained for the seatchair remaster projection.
        F['chair:w']     r=1  WEST  — turned left  (its front points to the left of the screen)
        F['chair:n']     r=2  NORTH — a genuine back view
        F['chair:e']     r=3  EAST  — turned right
@@ -11192,6 +11192,7 @@ const PropSprites = (() => {
   /* the honest facing set for a prop. The builder offers exactly these — never an R key that
      produces broken art — and R cycles through them in order rather than blindly adding 1. */
   function facings(id) {
+    if (!has(id)) return [];
     const out = [];
     for (let r = 0; r < 4; r++) if (viewAt(id, r)) out.push(r);
     return out.length ? out : [0];
@@ -11372,8 +11373,9 @@ const PropSprites = (() => {
     const lift = surfaceLift(f);
     const x = f.x * TILE, y = f.y * TILE - lift;
     const r = RAMP.steel;
-    if (f.t === 'simple_red_cushion_chair') {
-      ctx.save(); ctx.beginPath(); ctx.rect(x, y + 6, TILE, 3); ctx.clip();
+    if (f.t === 'dinerchair' || f.t === 'podchair' || f.t === 'red_cushion_chair' ||
+        f.t === 'red_captains_chair' || f.t === 'simple_red_cushion_chair') {
+      ctx.save(); ctx.beginPath(); ctx.rect(x, y + (f.t === 'podchair' ? 5 : 6), TILE, 3); ctx.clip();
       try { draw(f, false); } finally { ctx.restore(); }
       return;
     }
@@ -11396,18 +11398,6 @@ const PropSprites = (() => {
       px(x + 3, y + 3, 1, 1, '#26554e'); px(x + 8, y + 3, 1, 1, '#26554e');   // piping stitches
       px(x + 3, y + 4, 6, 1, r.dk);                               // rounded underside rim
       px(x + 4, y + 5, 4, 1, shade(r.dk, -0.30));               // seat AO onto the stem
-    } else if (f.t === 'chair') {
-      if (typeof IndustrialTextures !== 'undefined' && IndustrialTextures.enabled()) {
-        // Repeat the same authored facing and mirror through the pad's near rim.
-        // A rotated chair must not acquire the south-facing seat over its sitter.
-        ctx.save(); ctx.beginPath(); ctx.rect(x, y + 6, TILE, 3); ctx.clip();
-        try { draw(f, false); } finally { ctx.restore(); }
-        return;
-      }
-      px(x + 2, y + 6, 8, 1, '#2f6a62');                          // pad south row
-      px(x + 3, y + 6, 1, 1, '#26554e'); px(x + 8, y + 6, 1, 1, '#26554e');   // seat stitches
-      px(x + 2, y + 7, 8, 1, r.face); px(x + 2, y + 7, 3, 1, r.lit);          // front lip
-      px(x + 3, y + 8, 6, 1, r.dk);                               // rounded skirt
     } else if (F[f.t] && RECLINER_FRONT_Y[f.t] != null) {
       /* A PROFILE SEAT covers its sitter with the whole near arm, not a pad rim: at this scale that arm
          IS what a person's shins disappear behind (the stool's 2-row sliver would leave the legs
@@ -11425,7 +11415,7 @@ const PropSprites = (() => {
   }
 
   function draw(f, work, live) {
-    const fn = F[f.t]; if (!fn) { if (USER_ID.test(String(f.t || ''))) drawUserPlaceholder(f.x * TILE, f.y * TILE, (f.w || 1) * TILE, (f.h || 1) * TILE); return; }
+    const fn = has(f.t) ? F[f.t] : null; if (!fn) { if (USER_ID.test(String(f.t || ''))) drawUserPlaceholder(f.x * TILE, f.y * TILE, (f.w || 1) * TILE, (f.h || 1) * TILE); return; }
     // MOUNT LIFT. A surface-standing prop is the SAME art as a floor prop, drawn higher: every prop
     // function anchors its contact to its own footprint bottom, so lifting the origin lifts the whole
     // thing and keeps every internal offset valid. This is deliberately the only place the lift is

@@ -5,11 +5,11 @@ const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../frontend/app/build.js'),'utf8');
 const between = (start,end) => source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 function fixture() {
-  const s = {tool:'prop',buildGroup:'props',drag:null,dragPid:null,connectFrom:null,dupe:null,hoverPropId:'placed',propType:'chair',propRot:0,propMir:0,
+  const s = {tool:'prop',buildGroup:'props',drag:null,dragPid:null,connectFrom:null,dupe:null,hoverPropId:'placed',propType:'red_cushion_chair',propRot:0,propMir:0,
     edits:0,releases:0,closed:0,focused:false,selectedPropId:null,movingPropId:null,
     root:{querySelectorAll:()=>[],querySelector:()=>null},
     window:{matchMedia:()=>({matches:false})}, BUILD_GROUPS:[['props','Props',['prop']],['workflow','Conveyors',['line','belt']]],
-    station:{propById:()=>({id:'placed',t:'chair',r:0,x:0,y:0,w:1,h:1})},
+    station:{propById:()=>({id:'placed',t:'red_cushion_chair',r:0,x:0,y:0,w:1,h:1})},
     cv:{}, FACE_WORD:['south','west','north','east'],
     orientEv:()=>({}), canTurn:()=>true, canFlip:()=>true, nextFace:(t,r,d)=>(r+d)&3,
     propBox:()=>({w:1,h:1}), propLabel:t=>t, cardTop:()=>null,

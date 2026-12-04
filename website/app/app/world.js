@@ -615,15 +615,15 @@ const World = (() => {
     fpx(x + 11, y + 5, 2, 2, '#ffe066'); fpx(x + 11, y + 5, 2, 1, '#fff0a8');
   }
 
-  function F_chair(x, y) {
+  function F_redCushionChair(x, y) {
     ctx.globalAlpha = 0.2; fpx(x + 3, y + 9, 6, 2, '#000'); ctx.globalAlpha = 1;
-    fpx(x + 3, y + 1, 6, 2, '#3a4a40'); fpx(x + 3, y + 1, 6, 1, '#46584c');
-    fpx(x + 3, y + 1, 1, 2, '#41544a'); fpx(x + 8, y + 1, 1, 2, '#2e3c34');
-    fpx(x + 4, y + 2, 4, 1, '#33413a');
-    fpx(x + 3, y + 3, 6, 6, '#2e3a34');
-    fpx(x + 4, y + 4, 4, 2, '#39463f'); fpx(x + 4, y + 4, 4, 1, '#41504a');
-    fpx(x + 4, y + 6, 1, 1, '#27322c'); fpx(x + 7, y + 6, 1, 1, '#27322c');
-    fpx(x + 3, y + 8, 6, 1, '#242e29');
+    fpx(x + 3, y + 1, 6, 2, '#5e1f18'); fpx(x + 3, y + 1, 6, 1, '#dd7460');
+    fpx(x + 3, y + 1, 1, 2, '#c4513f'); fpx(x + 8, y + 1, 1, 2, '#5e1f18');
+    fpx(x + 4, y + 2, 4, 1, '#a8382b');
+    fpx(x + 3, y + 3, 6, 6, '#5e1f18');
+    fpx(x + 4, y + 4, 4, 2, '#a8382b'); fpx(x + 4, y + 4, 4, 1, '#c4513f');
+    fpx(x + 4, y + 6, 1, 1, '#5e1f18'); fpx(x + 7, y + 6, 1, 1, '#5e1f18');
+    fpx(x + 3, y + 8, 6, 1, '#5e1f18');
     fpx(x + 5, y + 9, 2, 1, '#39434b'); fpx(x + 5, y + 9, 1, 1, '#46535c');
     fpx(x + 4, y + 10, 1, 1, '#222'); fpx(x + 7, y + 10, 1, 1, '#222');
     fpx(x + 5, y + 10, 2, 1, '#2a2a2a'); fpx(x + 4, y + 11, 1, 1, '#1a1a1a'); fpx(x + 7, y + 11, 1, 1, '#1a1a1a');
@@ -3117,15 +3117,15 @@ const World = (() => {
   // multi-agent factory floors legible: agents never wander to another agent's (or an unclaimed) workstation.
   function isOwnableProp(t) { return !!(station && typeof station.capForProp === 'function' && station.capForProp(t)) || t === 'bay'; }
   function mayTouchProp(agentId, p) {
-    if (p && p.t === 'simple_red_cushion_chair' && p.agentId) return p.agentId === agentId;
+    if (p && propUse(p)?.kind === 'seat' && p.agentId) return p.agentId === agentId;
     return !p || !isOwnableProp(p.t) || p.agentId === agentId;
   }
 
-  /* ---------- placed workstations = clones of the hero's desk+chair ----------
+  /* ---------- placed workstations = clones of the hero's desk+seat ----------
      A placed PC (any computer-capability prop) is a real workstation: it gets a chair attached in front and
      its ASSIGNED agent walks over and sits in it to work — the exact desk behaviour the hero has at its
      preinstalled desk, just bound to another agent. These three helpers + stepCrewToSeat (below) are the whole
-     of that promise; rendering draws F_chair at deskSeat() so the chair lines up with where the body sits. */
+     of that promise; rendering draws a red cushion chair at deskSeat() so the seat lines up with the body. */
   function isWorkstationProp(t) { return !!(station && typeof station.capForProp === 'function' && station.capForProp(t) === 'computer'); }
   // the placed workstation bound to this agent, or null (first match — one PC per agent is the rule)
   function deskPropFor(aid) {
@@ -3137,7 +3137,7 @@ const World = (() => {
   // south-facing seat contract, even when a save retains a remaster-mode rotation.
   function deskSeat(prop) {
     if (typeof PropAnchor === 'undefined' || !geo || !prop) return null;
-    const chair = prop.agentId && geo.props.find(p => p.t === 'simple_red_cushion_chair' &&
+    const chair = prop.agentId && geo.props.find(p => propUse(p)?.kind === 'seat' &&
       p.agentId === prop.agentId && p.y === prop.y + (prop.h || 1) &&
       p.x >= prop.x && p.x < prop.x + (prop.w || 1));
     if (chair) return chairApproach(chair);
@@ -3277,7 +3277,10 @@ const World = (() => {
      feet-planted (squat-like, sit≈stand height), so a lift that lands the FEET on the pad crown reads
      as standing on the stool (Andrew, skeleton). At 4/2 the butt still reaches the pad while the
      drawSeatFront sliver swallows the planted feet/ankles — the legs read as dropping behind the seat. */
-  const SEAT_LIFT = { stool: 4, chair: 2, simple_red_cushion_chair: 2 };
+  const SEAT_LIFT = {
+    stool: 4, dinerchair: 2, podchair: 2,
+    red_cushion_chair: 2, red_captains_chair: 2, simple_red_cushion_chair: 2
+  };
   /* ---------- SIDE SEATS (2026-08-17) ----------
      The RECLINER pair is the first seat in the catalog drawn in PROFILE, and the couch's sit render —
      the whole prop sorted IN FRONT of the sitter, so a tall sofa back occludes the legs — hid it
@@ -6866,17 +6869,17 @@ const World = (() => {
         if (p.agentId && isWorkstationProp(p.t) && !embeddedSeat) { const s = deskSeat(p); if (s && !s.chair) items.push({ y: seatFoot(s).y + 1, draw: () => drawSeatChair(s.tx, s.ty, s.cx, s.cy, s.face) }); }
       }
     }
-    // one chair art everywhere: seats route through the canonical prop renderer (old F_chair = fallback)
+    // Workstation seats use the red cushion chair, matching explicit placements of that prop.
     function drawSeatChair(tx, ty, cx, cy, face) {
       const sx = (cx == null ? tx : cx), sy = (cy == null ? ty : cy);
-      const seatT = (typeof PropSprites !== 'undefined' && PropSprites.has('simple_red_cushion_chair')) ? 'simple_red_cushion_chair' : null;
+      const seatT = (typeof PropSprites !== 'undefined' && PropSprites.has('red_cushion_chair')) ? 'red_cushion_chair' : null;
       if (seatT) {
         PropSprites.setCtx(ctx); PropSprites.setNow(now);
         const chair = { t: seatT, x: sx, y: sy, w: 1, h: 1 };
         const r = { south: 0, west: 1, north: 2, east: 3 }[face || 'north'];
         if (r != null) chair.r = r;
         drawLitProp(chair, false);
-      } else F_chair(sx * T, sy * T);
+      } else F_redCushionChair(sx * T, sy * T);
     }
     if (desk && !deskPropId) items.push({ y: (desk.ty + desk.h) * T, draw: () => {   // skip the synthetic desk when a PLACED workstation prop is the hero's desk (the prop draws itself)
       // one desk art everywhere: the synthetic auto-desk routes through the canonical prop renderer,
@@ -9919,7 +9922,7 @@ const World = (() => {
   function updateCaptainPost() {
     const config = station && station.doc().meta.commander;
     const chair = config && config.standInAgentId && geo && geo.props.find(p => p.id === config.propId &&
-      p.t === 'simple_red_cushion_chair' && p.w === 1 && p.h === 1 && !p.agentId);
+      propUse(p)?.kind === 'seat' && p.w === 1 && p.h === 1 && !p.agentId);
     const key = chair ? chair.id + ':0' : null;
     const mode = chair ? captainSeatMode(config) : null;
     const aid = chair ? config.standInAgentId : null;
@@ -9965,7 +9968,7 @@ const World = (() => {
     if (!config || !geo) return;
     if (config.standInAgentId && typeof captainSeatMode === 'function' && captainSeatMode(config) !== 'q') return;
     const p = geo.props.find(p => p.id === config.propId);
-    if (!p || p.t !== 'simple_red_cushion_chair' || p.w !== 1 || p.h !== 1 || p.agentId) return;
+    if (!p || propUse(p)?.kind !== 'seat' || p.w !== 1 || p.h !== 1 || p.agentId) return;
     if (!DATA.SKINS[config.skin]) { console.warn('[commander] unknown skin:', config.skin); return; }
     const px = (p.x + 0.5) * T, py = (p.y + 1) * T - 1;
     commander = makeCrewBody('commander', 'COMMANDER', '#64d98b', px, py, config.skin);

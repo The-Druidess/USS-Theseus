@@ -10881,7 +10881,6 @@ const PropSprites = (() => {
     // claims it, walks the body to an adjacent tile, then RENDERS the body on the seat's own tile — the
     // one case where a sit pose is true, because there is a seat underneath it.
     { id: "stool", label: "STOOL", cat: "decor", tier: "cosmetic", w: 1, h: 1, animated: true, blocks: true, use: { kind: 'seat', sit: true, approach: 'auto' } },
-    { id: "chair", label: "CHAIR", cat: "decor", tier: "cosmetic", w: 1, h: 1, animated: true, blocks: true, use: { kind: 'seat', sit: true, approach: 'auto' } },
     // TABLES (2026-07-26) — the catalog had hero surfaces and nothing in between, so every small object
     // had to be parked on the deck. `surface: true` is what a mount:"surface" / stack:true prop may be
     // placed ON. See the MOUNT AXIS note above the catalog for what those two flags mean.
@@ -11002,13 +11001,14 @@ const PropSprites = (() => {
   };
 
   const spec = id => BY_ID[id] || null;
-  const has = id => !!F[id];
+  const RETIRED_TYPES = new Set(['chair']);
+  const has = id => !RETIRED_TYPES.has(id) && !!F[id];
 
   /* ---- ORIENTATION eligibility + AUTHORED TURNED VIEWS ---------------------------------------
      A prop that is not a floor decal turns ONLY where a view was drawn for that facing. Views live
      in the same F table under a `:` suffix, which no catalog id can collide with:
 
-       F['chair']       r=0  SOUTH — faces the room. Every prop has this one.
+       F['chair']       r=0  SOUTH — private legacy art retained for the seatchair remaster projection.
        F['chair:w']     r=1  WEST  — turned left  (its front points to the left of the screen)
        F['chair:n']     r=2  NORTH — a genuine back view
        F['chair:e']     r=3  EAST  — turned right
@@ -11092,6 +11092,7 @@ const PropSprites = (() => {
   /* the honest facing set for a prop. The builder offers exactly these — never an R key that
      produces broken art — and R cycles through them in order rather than blindly adding 1. */
   function facings(id) {
+    if (!has(id)) return [];
     const out = [];
     for (let r = 0; r < 4; r++) if (viewAt(id, r)) out.push(r);
     return out.length ? out : [0];
@@ -11293,7 +11294,7 @@ const PropSprites = (() => {
   }
 
   function draw(f, work, live) {
-    const fn = F[f.t]; if (!fn) return;
+    const fn = has(f.t) ? F[f.t] : null; if (!fn) return;
     // MOUNT LIFT. A surface-standing prop is the SAME art as a floor prop, drawn higher: every prop
     // function anchors its contact to its own footprint bottom, so lifting the origin lifts the whole
     // thing and keeps every internal offset valid. This is deliberately the only place the lift is

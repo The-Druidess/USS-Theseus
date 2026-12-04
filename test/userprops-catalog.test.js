@@ -76,7 +76,7 @@ PropSprites.draw({ t: row.id, x: 2, y: 2, w: 2, h: 1, r: 1 }, false, {});
 A.ok(ops.includes('fillRect'), 'a turned made prop without decoded side art draws the placeholder, not nothing');
 
 // ---- delete: the row leaves the catalog and saves drop the deleted id like a retired type
-A.eq(PropSprites.unregisterUserProp('chair'), false, 'a built-in prop can never be unregistered');
+A.eq(PropSprites.unregisterUserProp('red_cushion_chair'), false, 'a built-in prop can never be unregistered');
 const n0 = PropSprites.CATALOG.length;
 A.eq(PropSprites.unregisterUserProp(row.id), true, 'a made prop is unregistered');
 A.eq(PropSprites.CATALOG.length, n0 - 1, 'the catalog shrinks by one');
@@ -99,7 +99,7 @@ A.eq(UP.geometry({ ...base, scale: 1.5 }).scale, 1.5, 'the stored size is used b
 const big = PropSprites.registerUserProp({ id: 'user_big_statue_c0ffee', label: 'big statue', footprint: { w: 2, h: 2 } });
 A.eq(PropSprites.resizeUserProp(big.id, { w: 4, h: 4 }, null), true, 'a made prop row resizes');
 A.eq(PropSprites.footprintAt(big.id, 0), { w: 4, h: 4 }, 'and footprintAt follows');
-A.eq(PropSprites.resizeUserProp('chair', { w: 9, h: 9 }), false, 'a built-in prop can never be resized this way');
+A.eq(PropSprites.resizeUserProp('red_cushion_chair', { w: 9, h: 9 }), false, 'a built-in prop can never be resized this way');
 const calls = [];
 const scaleCtx = new Proxy({}, { get: (_, k2) => ['save', 'restore', 'translate', 'scale', 'fillRect', 'strokeRect', 'setLineDash'].includes(k2) ? (...args) => calls.push([k2, ...args]) : undefined, set: () => true });
 PropSprites.setCtx(scaleCtx);

@@ -85,7 +85,7 @@ for(const c of ps.CATALOG){
  A.eq(ps.canMirror(c.id),original.canMirror(c.id),'mirror restrictions preserved '+c.id);
  A.eq(ps.hasOver(c.id),original.hasOver(c.id),'body occlusion contract preserved '+c.id);
 }
-for(const id of ['crate','desk','desk2','chair','bridge_consolebank','bridge_tacticaltable','bridge_equipmentbay','bridge_deckperimeter']){
+for(const id of ['crate','desk','desk2','red_cushion_chair','bridge_consolebank','bridge_tacticaltable','bridge_equipmentbay','bridge_deckperimeter']){
  const c=ps.spec(id);if(!c)continue;calls.length=0;
  ps.draw({t:id,x:0,y:0,w:c.w,h:c.h},false);
  A.eq(calls.length,1,'complete approved sheet overrides earlier raster '+id);
