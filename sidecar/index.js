@@ -4204,6 +4204,17 @@ try {
     }
   }
 } catch (e) { console.warn('[channels] ignored malformed Telegram bot keychain payload:', (e && e.message) || e); }
+try {
+  const raw = String(ENV('SLACK_BOT_TOKENS') || '').trim();
+  const parsed = raw ? JSON.parse(raw) : {};
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    for (const botId of Object.keys(parsed).slice(0, 200)) {
+      const id = channelSecretsMod.slackBotSecretId(botId);
+      const v = String(parsed[botId] || '').trim();
+      if (id && v) { channelTokenRuntime[id] = v; channelTokenDurable[id] = v; }
+    }
+  }
+} catch (e) { console.warn('[channels] ignored malformed Slack bot keychain payload:', (e && e.message) || e); }
 // Is this channel's token durable elsewhere (keychain/spawn-env)? Used by saveChannelSecrets to decide whether the
 // plaintext token may be stripped. Defaults false — a token with no proven durable home keeps its plaintext copy.
 function isChannelTokenDurable(id, expectedToken) {
@@ -4363,12 +4374,13 @@ function mirrorPurgedChannelRecordToBak(id, botId) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
   const next = Object.assign({}, parsed);
-  if (id === 'telegramBots') {
-    const bots = Object.assign({}, (next.telegramBots && typeof next.telegramBots === 'object') ? next.telegramBots : {});
-    const current = telegramBotRecords()[botId];
-    if (current) bots[botId] = current;
+  if (id === 'telegramBots' || id === 'slackBots') {
+    const key = id;
+    const currentRecords = id === 'telegramBots' ? telegramBotRecords() : slackBotRecords();
+    const bots = Object.assign({}, (next[key] && typeof next[key] === 'object') ? next[key] : {});
+    if (currentRecords[botId]) bots[botId] = currentRecords[botId];
     else delete bots[botId];
-    next.telegramBots = bots;
+    next[key] = bots;
   } else {
     const current = channelSecrets && channelSecrets[id];
     if (current) next[id] = current;
@@ -4378,6 +4390,7 @@ function mirrorPurgedChannelRecordToBak(id, botId) {
     writeFileDurable({ fs: fs, path: path }, bak, JSON.stringify(next));
     const proved = JSON.parse(fs.readFileSync(bak, 'utf8'));
     if (id === 'telegramBots') return !(proved.telegramBots && proved.telegramBots[botId]);
+    if (id === 'slackBots') return !(proved.slackBots && proved.slackBots[botId]);
     return JSON.stringify(proved[id]) === JSON.stringify(channelSecrets && channelSecrets[id]);
   } catch (e) {
     console.warn('[channels] could not durably remove forgotten channel from secrets.json.bak:', (e && e.message) || e);
@@ -6106,6 +6119,7 @@ function liveChannelFor(channel) {
   }
   if (channel === 'discord') return discord;
   if (typeof channel === 'string' && channel.indexOf('telegram:') === 0) return telegramBots.get(channel.slice('telegram:'.length)) || null;
+  if (typeof channel === 'string' && channel.indexOf('slack:') === 0) return slackAgentBots.get(channel.slice('slack:'.length)) || null;
   if (!channel || channel === 'telegram') return telegram;
   return genericChannels[channel] || null;
 }
@@ -6124,11 +6138,15 @@ function channelLiveHealth(channel) {
     const w = telegramBots.get(channel.slice('telegram:'.length));
     return (w && w.status) || { connected: false, state: 'down' };
   }
+  if (typeof channel === 'string' && channel.indexOf('slack:') === 0) {
+    const w = slackAgentBots.get(channel.slice('slack:'.length));
+    return (w && w.status) || { connected: false, state: 'down' };
+  }
   if (!channel || channel === 'telegram') return telegramStatus || { connected: false, state: 'down' };
   return genericStatus[channel] || { connected: false, state: 'down' };
 }
 function slackSendOptions(channel, identity, options) {
-  if (channel !== 'slack') return options;
+  if (channel !== 'slack' && !(typeof channel === 'string' && channel.indexOf('slack:') === 0)) return options;
   if (!Array.isArray(identity) || identity.some(part => part == null || String(part) === '')) return options;
   return Object.assign({}, options || {}, {
     idempotencyKey: crypto.createHash('sha256').update(JSON.stringify(identity.map(String))).digest('hex')
@@ -10466,6 +10484,7 @@ function startGenericChannel(id, token, key, model, agentCfg) {
       persona: channelPersona(desc.label), classify: Classify.isTaskDirective, redact: redact, emit: chanEmit,
       newId: () => crypto.randomUUID(), now: () => Date.now(), maxMessageLength: desc.maxMessageLength,
       authorizeSlackAgent: id === 'slack' ? slackAgentAuthority : undefined,
+      fixedAgentId: id === 'slack' ? (record.agentId || 'agent') : undefined,
       askConsent: id === 'slack' ? channelAskConsent : undefined,
       resolveConsent: id === 'slack' ? channelResolveConsent : undefined,
       directHash: text => crypto.createHash('sha256').update(text).digest('hex'),
@@ -10500,6 +10519,159 @@ function stopGenericChannel(id) {
   if (w && w.adapter) { try { w.adapter.disconnect(); } catch (_) {} }
   delete genericChannels[id];
   genericStatus[id] = { connected: false, state: 'down', detail: '' };
+}
+/* Slack agent apps are one-to-one identities: a confirmed Slack bot id is durably bound to exactly one
+   roster agent. Unlike the legacy station-wide Slack app, each scoped hub cannot switch its agent. */
+const slackAgentBots = new Map();   // confirmed Slack bot id -> { agentId, adapter, hub, status }
+function slackBotRecords() { return (channelSecrets && channelSecrets.slackBots) || {}; }
+function saveSlackBotRecord(botId, patch) {
+  const before = channelSecrets;
+  const all = Object.assign({}, slackBotRecords());
+  if (patch === null) delete all[botId];
+  else all[botId] = Object.assign({}, all[botId] || {}, patch);
+  channelSecrets = Object.assign({}, channelSecrets, { slackBots: all });
+  const ok = saveChannelSecrets(channelSecrets);
+  if (!ok) channelSecrets = before;
+  return ok;
+}
+function persistSlackBotOwnerClaim(botId, uid) {
+  const all = Object.assign({}, slackBotRecords());
+  const next = Object.assign({}, all[botId] || {}, { ownerId: String(uid) });
+  delete next.ownerPairing;
+  all[botId] = next;
+  channelSecrets = Object.assign({}, channelSecrets, { slackBots: all });
+  const ok = saveChannelSecrets(channelSecrets) || saveChannelSecrets(channelSecrets);
+  channelWarn['slack:' + botId] = ok ? '' : 'owner binding not saved to disk — it will reset on restart';
+  return ok;
+}
+function issueSlackBotOwnerPairing(botId) {
+  const issued = telegramOwnerPairing.issue({ now: Date.now() });
+  if (!saveSlackBotRecord(botId, { ownerPairing: issued.state }))
+    return { ok: false, error: 'could not save the pairing challenge; no code was issued' };
+  return { ok: true, code: issued.code, expiresAt: issued.state.expiresAt, persisted: true };
+}
+function slackBotOwnerAdmission(botId, message) {
+  return telegramOwnerAdmission(slackBotRecords()[botId], message, 'Slack');
+}
+function makeSlackBotScopedStore(botId) {
+  const prefix = 'slack:' + botId + '|';
+  return Object.assign(Object.create(channelStore), {
+    getChatRecord(chatId) { return channelStore.getChatRecord(prefix + String(chatId)); },
+    saveChatRecord(chatId, patch) {
+      return channelStore.saveChatRecord(prefix + String(chatId),
+        Object.assign({}, patch, { chatId: String(chatId), channel: 'slack:' + botId, slackBotId: botId }));
+    }
+  });
+}
+async function verifySlackBotIdentity(botId, token, expectedUserId, expectedTeamId) {
+  if (slackHalt.halted()) throw new Error('Slack is paused by E-STOP.');
+  const parsed = parseSlackTokens(token);
+  if (!parsed.botToken || !parsed.appToken) throw new Error('Slack app token pair is incomplete');
+  const response = await strictFinance.slackFetch(nativeFetch, 'https://slack.com/api/auth.test', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + parsed.botToken, 'content-type': 'application/x-www-form-urlencoded' }
+  });
+  const data = await response.json();
+  if (!response.ok || !data || data.ok !== true
+      || String(data.bot_id || '') !== String(botId)
+      || String(data.user_id || '') !== String(expectedUserId || '')
+      || String(data.team_id || '') !== String(expectedTeamId || ''))
+    throw new Error('Slack token no longer proves the saved bot, user, and workspace identity');
+}
+async function startSlackAgentBot(botId) {
+  stopSlackAgentBot(botId);
+  const recOf = () => slackBotRecords()[botId] || {};
+  const rec = recOf();
+  const token = channelToken('slack:' + botId, '', rec);
+  if (!token) throw new Error('Slack app ' + botId + ' has no saved token pair');
+  await verifySlackBotIdentity(botId, token, rec.slackUserId, rec.teamId);
+  const agentId = String(rec.agentId || '');
+  const ident = agentRoster.get(agentId);
+  if (!ident) throw new Error('Slack app ' + botId + ' is not bound to a live roster agent');
+  const authority = slackAgentAuthority(agentId);
+  if (!authority.ok || authority.level < 0 || authority.level > 4)
+    throw new Error(authority.error || 'agent is outside verified Slack clearance levels 0–4');
+  if (String(rec.role || '') !== String(authority.role || '') || Number(rec.level) !== authority.level)
+    throw new Error('the saved Slack assignment no longer matches this agent’s verified roster title/rank; reconnect to confirm the current identity');
+  const botStore = makeSlackBotScopedStore(botId);
+  const entry = { botId, agentId, adapter: null, hub: null, status: { connected: false, state: 'connecting', detail: '' } };
+  const desc = channelRegistry.get('slack');
+  const wired = wireChannel(desc, {
+    hub: {
+      runOnce, store: botStore,
+      historyFor: streamId => transcriptStore.reconstruct(streamId, { limit: 100 }),
+      secrets: () => {
+        const r = recOf();
+        const cfg = channelRunConfigFor(r.agentId, { provider: r.provider, key: r.key || '', baseUrl: r.baseUrl || '' });
+        return cfg.ok ? Object.assign({}, cfg, { configured: true, agentId: r.agentId }) : { configured: false, agentId: r.agentId, error: cfg.error };
+      },
+      persona: channelPersona(ident.name || agentId), classify: Classify.isTaskDirective, redact, emit: chanEmit,
+      newId: () => crypto.randomUUID(), now: () => Date.now(),
+      authorizeSlackAgent: slackAgentAuthority, fixedAgentId: agentId,
+      askConsent: channelAskConsent, resolveConsent: channelResolveConsent,
+      directHash: text => crypto.createHash('sha256').update(text).digest('hex'),
+      roster: () => [{ agentId, name: (agentRoster.get(agentId) || {}).name || agentId, model: (agentRoster.get(agentId) || {}).model || '', provider: (agentRoster.get(agentId) || {}).provider || '' }],
+      setModel: (id, model) => id === agentId ? setAgentModelFromChannel(id, model) : { ok: false, error: 'agent identity mismatch' },
+      modelCatalog: () => { maybeRewarmModelCatalog(); return orModelCatalogIds; }
+    },
+    adapter: {
+      token, clock: { now: () => Date.now() }, fetch: (input, init) => {
+        if (slackHalt.halted()) throw new Error('Slack is paused by E-STOP.');
+        return strictFinance.slackFetch(nativeFetch, input, init);
+      },
+      WebSocketImpl: typeof WebSocket !== 'undefined' ? WebSocket : undefined,
+      authorizeSocket: address => {
+        if (slackHalt.halted()) throw new Error('Slack is paused by E-STOP.');
+        strictFinance.assertSlackSocket(address);
+      },
+      ownerUserId: rec.ownerId || '',
+      onOwnerClaim: uid => persistSlackBotOwnerClaim(botId, uid),
+      ownerAdmission: message => slackBotOwnerAdmission(botId, message),
+      onStatus: s => {
+        const state = s && s.state || 'down';
+        entry.status = { connected: state === 'up' && slackAgentBots.get(botId) === entry, state, detail: (s && s.detail) || '' };
+        wired.hub.onStatus(s);
+      }
+    }
+  });
+  entry.adapter = wired.adapter;
+  entry.hub = wired.hub;
+  slackAgentBots.set(botId, entry);
+  if (agentId === 'agent') genericChannels.slack = entry;
+  wired.adapter.connect();
+  console.log('  · Slack app ' + botId + ' connecting for ' + (ident.name || agentId));
+  return entry;
+}
+function stopSlackAgentBot(botId) {
+  const entry = slackAgentBots.get(botId);
+  if (!entry) return;
+  try { if (entry.hub) entry.hub.close(); } catch (e) { failNote('channels.slack.agent.close', e); }
+  try { if (entry.adapter) entry.adapter.disconnect(); } catch (_) {}
+  slackAgentBots.delete(botId);
+  if (genericChannels.slack === entry) delete genericChannels.slack;
+}
+function stopAllSlackAgentBots() { for (const id of [...slackAgentBots.keys()]) stopSlackAgentBot(id); }
+function slackAgentBotsStatusList() {
+  return Object.keys(slackBotRecords()).map(botId => {
+    const r = slackBotRecords()[botId] || {};
+    const live = slackAgentBots.get(botId);
+    const status = (live && live.status) || { connected: false, state: 'down', detail: '' };
+    const ident = agentRoster.get(String(r.agentId || ''));
+    const auth = slackAgentAuthority(r.agentId);
+    const runConfig = channelRunConfigFor(r.agentId, { provider: r.provider, key: r.key || '', baseUrl: r.baseUrl || '' });
+    const assignmentMatches = auth.ok && String(r.role || '') === String(auth.role || '') && Number(r.level) === auth.level;
+    const configured = !!channelToken('slack:' + botId, '', r);
+    return {
+      botId, slackUserId: String(r.slackUserId || ''), teamId: String(r.teamId || ''),
+      agentId: String(r.agentId || ''), agentName: String((ident && ident.name) || r.name || ''), role: auth.ok ? auth.role : '',
+      level: auth.ok ? auth.level : null, connected: !!status.connected, state: status.state || 'down',
+      detail: status.detail || '', configured, durable: configured && (isChannelTokenDurable('slack:' + botId) || !!r.token),
+      enabled: r.enabled !== false, ownerLocked: !!r.ownerId, acceptingDms: !!status.connected && !!r.ownerId,
+      runReady: !!runConfig.ok && assignmentMatches,
+      runDetail: !assignmentMatches ? (auth.ok ? 'saved Slack assignment no longer matches the verified roster title/rank' : String(auth.error || 'agent clearance is not verified'))
+        : runConfig.ok ? '' : String(runConfig.error || 'agent provider/model unavailable'),
+      ownerPairingActive: ownerPairingStatus(r).active, warning: String(channelWarn['slack:' + botId] || '')
+    };
+  });
 }
 function slackReviewReady() {
   if (genericChannels.slack) return false;
@@ -10735,6 +10907,10 @@ let stepTest = null;
 const TG_BOT_RX = {
   act: /^\/api\/channels\/telegram\/bots\/(\d+)\/(connect|disconnect)$/,
   owner: /^\/api\/channels\/telegram\/bots\/(\d+)\/owner\/(pair|revoke)$/
+};
+const SLACK_BOT_RX = {
+  act: /^\/api\/channels\/slack\/bots\/(B[A-Z0-9]{1,20})\/(connect|disconnect)$/,
+  owner: /^\/api\/channels\/slack\/bots\/(B[A-Z0-9]{1,20})\/owner\/(pair|revoke)$/
 };
 function sendExecutionJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -11295,6 +11471,9 @@ const ROUTES = [
   { m: 'POST', exact: '/api/channels/telegram/bots/connect', h: handleTelegramBotAdd },
   { m: 'POST', rx: TG_BOT_RX.owner, h: (req, res, gm) => handleTelegramBotOwner(req, res, gm[1], gm[2]) },
   { m: 'POST', rx: TG_BOT_RX.act, h: (req, res, gm) => handleTelegramBotAction(req, res, gm[1], gm[2]) },
+  { m: 'POST', exact: '/api/channels/slack/bots/connect', h: handleSlackBotConnect },
+  { m: 'POST', rx: SLACK_BOT_RX.owner, h: (req, res, gm) => handleSlackBotOwner(req, res, gm[1], gm[2]) },
+  { m: 'POST', rx: SLACK_BOT_RX.act, h: (req, res, gm) => handleSlackBotAction(req, res, gm[1], gm[2]) },
   { m: 'POST', exact: '/api/channels/discord/connect', h: handleDiscordConnect },
   { m: 'POST', exact: '/api/channels/discord/sync', h: handleDiscordSync },
   { m: 'POST', exact: '/api/channels/discord/disconnect', h: handleDiscordDisconnect },
@@ -11852,6 +12031,16 @@ server.listen(PORT, '127.0.0.1', () => {
       }
     } catch (e) { console.warn('[channels] ' + gid + ' auto-start failed:', (e && e.message) || e); }
   }
+  for (const botId of Object.keys(slackBotRecords())) {
+    try {
+      const r = slackBotRecords()[botId] || {};
+      const tok = channelToken('slack:' + botId, '', r);
+      if (r.enabled !== false && tok && r.agentId && r.model
+          && providerHasCredential(r.provider, providerRuntimeKey(r.provider, r.key || ''), providerRuntimeBaseUrl(r.provider, r.baseUrl || ''))) {
+        startSlackAgentBot(botId).catch(e => console.warn('[channels] Slack app ' + botId + ' auto-start failed:', (e && e.message) || e));
+      }
+    } catch (e) { console.warn('[channels] Slack app ' + botId + ' auto-start failed:', (e && e.message) || e); }
+  }
   // Restore EVERY saved connector into the manager so the control plane remains complete after restart.
   // Disabled rows configure to manager state `down` without opening a transport (the same no-I/O path the
   // interactive enabled:false upsert uses); enabled rows warm in the background for the first run.
@@ -11948,6 +12137,7 @@ function quiesceForProcessFault() {
       return (w && w.hub && w.hub._internals) ? w.hub._internals.inflight : null;
     });
     stopGenericChannel('slack');
+    stopAllSlackAgentBots();
     const tgBotInflights = [...telegramBots.values()].map((w) => (w && w.hub && w.hub._internals) ? w.hub._internals.inflight : null);
     const devInflight = (devHub && devHub._internals) ? devHub._internals.inflight : null;
     killAll(runs, tgInflight, dcInflight, ...genericInflights, ...tgBotInflights, devInflight, stepTest ? stepTest.inflight : null);
@@ -11975,7 +12165,7 @@ function quiesceForProcessFault() {
   contain('telegram', () => stopTelegram());
   contain('telegram-bots', () => stopAllTelegramBots());
   contain('discord', () => stopDiscord());
-  contain('generic-channels', () => { for (const id of GENERIC_CHANNEL_IDS) stopGenericChannel(id); });
+  contain('generic-channels', () => { for (const id of GENERIC_CHANNEL_IDS) stopGenericChannel(id); stopAllSlackAgentBots(); });
   // Keep workspaceOwner + cronLock claimed while this diagnostic shell is alive. Releasing them here would let a
   // fresh process write beside a still-running, faulted process; the normal delayed-exit path releases at exit.
   return true;
@@ -14015,7 +14205,9 @@ async function handleSetChannelToken(req, res) {
   const channel = String(body.channel || body.id || '').trim().toLowerCase();
   const dynamicTelegram = channel.indexOf('telegram:') === 0
     && channelSecretsMod.telegramBotSecretId(channel.slice('telegram:'.length)) === channel;
-  if (channelSecretsMod.CHANNEL_IDS.indexOf(channel) < 0 && !dynamicTelegram) return json(400, { error: 'unknown channel' });
+  const dynamicSlack = channel.indexOf('slack:') === 0
+    && channelSecretsMod.slackBotSecretId(channel.slice('slack:'.length)) === channel;
+  if (channelSecretsMod.CHANNEL_IDS.indexOf(channel) < 0 && !dynamicTelegram && !dynamicSlack) return json(400, { error: 'unknown channel' });
   const tok = String(body.token || '').trim();
   if (tok) {
     channelTokenRuntime[channel] = tok;
@@ -14029,7 +14221,7 @@ async function handleSetChannelToken(req, res) {
   }
   // A successful keychain push upgrades any temporary plaintext fallback. Rewrite immediately so additional
   // Telegram tokens do not linger on disk until a restart; failure stays visible through the normal persist log.
-  if (dynamicTelegram) saveChannelSecrets(channelSecrets);
+  if (dynamicTelegram || dynamicSlack) saveChannelSecrets(channelSecrets);
   return json(200, { ok: true, channel: channel, configured: !!channelTokenRuntime[channel] });
 }
 
@@ -24051,6 +24243,20 @@ function channelStatusPayload(id) {
   if (id === 'matrix' || id === 'signal') { out.endpoint = String(rec.endpoint || ''); }
   if (id === 'signal') { out.account = String(rec.account || ''); }
   if (id === 'slack') {
+    const agentBots = slackAgentBotsStatusList();
+    out.legacyConfigured = configured;
+    out.agentBots = agentBots;
+    if (agentBots.some(bot => bot.configured)) out.configured = true;
+    if (agentBots.some(bot => bot.connected)) {
+      out.connected = true;
+      out.state = 'up';
+      out.detail = '';
+    }
+    if (agentBots.some(bot => bot.acceptingDms)) {
+      out.acceptingDms = true;
+      out.ownerLocked = true;
+    }
+    if (agentBots.some(bot => bot.durable)) out.durable = true;
     try { out.financeAuthorized = slackAuthorization.authorized(); }
     catch (e) { failNote('channels.slack.authorization', e); out.financeAuthorizationError = 'Slack authorization storage is unavailable.'; }
     try { out.review = channelStore.slackReviewStatus(); }
@@ -24087,7 +24293,7 @@ async function handleSlackAuthorization(req, res) {
   if (!body || typeof body.authorized !== 'boolean' || body.confirm !== true
       || Object.keys(body).some(key => !['authorized', 'confirm'].includes(key)))
     return respondJson(res, 400, { error: 'An explicit authorization decision and confirmation are required.' });
-  if (!body.authorized) stopGenericChannel('slack');
+  if (!body.authorized) { stopGenericChannel('slack'); stopAllSlackAgentBots(); }
   try {
     if (body.authorized) strictFinance.assertSlackAuthorizationChange();
     slackAuthorization.set(body.authorized);
@@ -24157,11 +24363,154 @@ async function handleSlackReviewAction(req, res) {
   }
 }
 
+// POST /api/channels/slack/bots/connect { token, agentId, ... } — prove the Slack bot's own id before persisting
+// a one-to-one agent assignment. The bot account is the representative; roster ids/names cannot be supplied
+// independently of the server's verified hierarchy and live roster.
+async function handleSlackBotConnect(req, res) {
+  const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  let body; try { body = JSON.parse(await readBody(req, 1 << 16)) || {}; } catch (_) { return json(400, { error: 'bad json' }); }
+  if (slackHalt.halted()) return json(409, { error: 'Slack is paused by E-STOP; explicitly resume the station before connecting.' });
+  try { strictFinance.assertSlackAuthorized('agent-bot-connect'); }
+  catch (e) { return json(423, { error: e.message }); }
+
+  const token = String(body.token || '').trim();
+  const agentId = String(body.agentId || '').trim();
+  const tokens = parseSlackTokens(token);
+  if (!tokens.botToken || !tokens.appToken) return json(400, { error: 'Slack needs one xoxb bot token and one xapp app-level token.' });
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(agentId)) return json(400, { error: 'select a valid roster agent.' });
+  const ident = agentRoster.get(agentId);
+  if (!ident) return json(409, { error: 'that agent is not synchronized with the station roster.' });
+  const authority = slackAgentAuthority(agentId);
+  if (!authority.ok || authority.level < 0 || authority.level > 4)
+    return json(403, { error: authority.error || 'agent must have a verified Slack rank at level 0–4.' });
+  if (channelToken('slack', '', (channelSecrets && channelSecrets.slack) || {}) === token)
+    return json(409, { error: 'the shared Slack bot cannot be reused as an agent representative; create a separate Slack app for this agent.' });
+  let botIdentity;
+  try {
+    const response = await strictFinance.slackFetch(nativeFetch, 'https://slack.com/api/auth.test', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + tokens.botToken, 'content-type': 'application/x-www-form-urlencoded' }
+    });
+    const data = await response.json();
+    if (!response.ok || !data || data.ok !== true || !data.bot_id || !data.user_id || !data.team_id)
+      return json(400, { error: 'Slack rejected the bot token or did not return a confirmed bot, user, and workspace id.' });
+    botIdentity = { botId: String(data.bot_id), userId: String(data.user_id), teamId: String(data.team_id) };
+  } catch (e) { return json(400, { error: 'Slack bot identity could not be confirmed: ' + ((e && e.message) || 'request failed') }); }
+  if (channelSecretsMod.slackBotSecretId(botIdentity.botId) !== 'slack:' + botIdentity.botId)
+    return json(400, { error: 'Slack returned an invalid bot identity.' });
+  for (const [otherId, other] of Object.entries(slackBotRecords())) {
+    if (otherId !== botIdentity.botId && (other.agentId === agentId || other.slackUserId === botIdentity.userId))
+      return json(409, { error: 'a confirmed Slack identity or roster agent is already assigned; identities cannot be shared or reassigned.' });
+  }
+
+  if (slackHalt.halted()) return json(409, { error: 'Slack is paused by E-STOP; explicitly resume the station before connecting.' });
+  let socketProof;
+  try {
+    const response = await strictFinance.slackFetch(nativeFetch, 'https://slack.com/api/apps.connections.open', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + tokens.appToken, 'content-type': 'application/x-www-form-urlencoded' }
+    });
+    const data = await response.json();
+    if (!response.ok || !data || data.ok !== true || !data.url)
+      return json(400, { error: 'Slack rejected the app token; confirm it has connections:write and Socket Mode is enabled.' });
+    strictFinance.assertSlackSocket(data.url);
+    socketProof = true;
+  } catch (e) { return json(400, { error: 'Slack app-level token could not be confirmed: ' + ((e && e.message) || 'request failed') }); }
+  if (!socketProof) return json(400, { error: 'Slack Socket Mode identity could not be confirmed.' });
+  if (slackHalt.halted()) return json(409, { error: 'Slack is paused by E-STOP; explicitly resume the station before connecting.' });
+
+  const runConfig = channelRunConfigFor(agentId, {
+    provider: body.provider, key: String(body.key || '').trim(),
+    baseUrl: body.baseUrl || body.base_url || ''
+  });
+  if (!runConfig.ok) return json(400, { error: runConfig.error });
+  const previous = slackBotRecords()[botIdentity.botId] || {};
+  if (previous.agentId && previous.agentId !== agentId)
+    return json(409, { error: 'this confirmed Slack bot id is already permanently assigned to a different roster agent.' });
+  if ((previous.slackUserId && previous.slackUserId !== botIdentity.userId)
+      || (previous.teamId && previous.teamId !== botIdentity.teamId))
+    return json(409, { error: 'this confirmed Slack bot id no longer proves its originally assigned user and workspace identity.' });
+  const pairing = previous.ownerId ? null : telegramOwnerPairing.issue({ now: Date.now() });
+  const persisted = saveSlackBotRecord(botIdentity.botId, {
+    token, slackBotId: botIdentity.botId, slackUserId: botIdentity.userId, teamId: botIdentity.teamId,
+    agentId, name: String(ident.name || agentId), role: authority.role, level: authority.level,
+    provider: runConfig.provider, model: runConfig.model, baseUrl: runConfig.baseUrl || undefined,
+    reasoningEffort: runConfig.reasoningEffort, key: runConfig.key || undefined,
+    system: runConfig.system || '', enabled: true, ownerId: previous.ownerId || undefined,
+    ownerPairing: pairing ? pairing.state : (previous.ownerPairing || undefined)
+  });
+  if (!persisted) return json(500, { error: 'could not prove the Slack app identity and roster binding were saved.' });
+  channelTokenRuntime['slack:' + botIdentity.botId] = token;
+  try { await startSlackAgentBot(botIdentity.botId); }
+  catch (e) { return json(500, { error: 'Slack identity was saved but could not start: ' + ((e && e.message) || 'unknown error') }); }
+  const out = {
+    botId: botIdentity.botId, slackUserId: botIdentity.userId, teamId: botIdentity.teamId,
+    agentId, agentName: String(ident.name || agentId), role: authority.role, level: authority.level,
+    state: 'connecting', persisted: true, pairingRequired: !previous.ownerId
+  };
+  if (pairing) { out.pairingCode = pairing.code; out.pairingExpiresAt = pairing.state.expiresAt; }
+  json(200, out);
+}
+
+async function handleSlackBotAction(req, res, botId, verb) {
+  const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  const rec = slackBotRecords()[botId];
+  if (!rec) return json(404, { error: 'unknown Slack bot identity' });
+  if (verb === 'connect') {
+    if (slackHalt.halted()) return json(409, { error: 'Slack is paused by E-STOP; explicitly resume the station before reconnecting.' });
+    if (!channelToken('slack:' + botId, '', rec)) return json(400, { error: 'no saved token pair for this Slack app; reconnect from the setup card.' });
+    const authority = slackAgentAuthority(rec.agentId);
+    if (!authority.ok) return json(403, { error: authority.error || 'this agent no longer has verified Slack clearance.' });
+    if (String(rec.role || '') !== String(authority.role || '') || Number(rec.level) !== authority.level)
+      return json(409, { error: 'this Slack assignment no longer matches the verified roster title/rank; reconnect to confirm the current identity.' });
+    if (!saveSlackBotRecord(botId, { enabled: true })) return json(500, { error: 'could not prove the Slack app reconnect was saved.' });
+    try { await startSlackAgentBot(botId); } catch (e) { return json(500, { error: (e && e.message) || 'failed to start' }); }
+    return json(200, { botId, agentId: rec.agentId, state: 'connecting', persisted: true });
+  }
+  const body = await readJsonBody(req, readBody, 4096, res);
+  if (body === null) return json(400, { error: 'bad json' });
+  try { strictFinance.assertChannelDisconnect(body); }
+  catch (e) { if (e.code !== strictFinanceMod.CODE) throw e; return json(423, { error: e.message }); }
+  const purge = !!body.purge;
+  if (!saveSlackBotRecord(botId, purge ? null : { enabled: false }))
+    return json(500, { error: purge ? 'could not prove the Slack identity was removed.' : 'could not prove the Slack bot disconnect was saved.' });
+  stopSlackAgentBot(botId);
+  if (purge) {
+    delete channelTokenRuntime['slack:' + botId];
+    delete channelTokenDurable['slack:' + botId];
+    if (!mirrorPurgedChannelRecordToBak('slackBots', botId))
+      return json(500, { error: 'Slack identity removed from active config, but the recovery backup could not be purged.', purged: false });
+  }
+  json(200, { botId, connected: false, persisted: true, purged: purge });
+}
+
+async function handleSlackBotOwner(req, res, botId, verb) {
+  const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  const rec = slackBotRecords()[botId];
+  if (!rec) return json(404, { error: 'unknown Slack bot identity' });
+  if (verb === 'pair') {
+    if (rec.ownerId) return json(409, { error: 'an owner is already paired; revoke locally before pairing a different account.' });
+    const pairing = issueSlackBotOwnerPairing(botId);
+    return pairing.ok ? json(200, pairing) : json(500, { error: pairing.error });
+  }
+  const next = Object.assign({}, rec);
+  delete next.ownerId; delete next.ownerPairing;
+  if (!saveSlackBotRecord(botId, next)) return json(500, { error: 'could not prove owner revocation was saved.' });
+  if (slackAgentBots.has(botId)) {
+    try { await startSlackAgentBot(botId); } catch (e) { return json(500, { error: 'owner revoked but Slack bot restart failed: ' + ((e && e.message) || e) }); }
+  }
+  json(200, { revoked: true, persisted: true });
+}
+
 // POST /api/channels/<id>/connect { token?, endpoint?, account?, key?, model, provider? } — mirrors the
 // telegram/discord connect: reuse saved values so reconnect is one click, validate the per-platform auth shape,
 // persist, start through the generic registry/wireChannel path.
 async function handleGenericChannelConnect(req, res, id) {
   const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  if (id === 'slack') {
+    if (slackHalt.halted()) return json(409, { error: 'Slack is paused by E-STOP; explicitly resume the station before reconnecting.' });
+    try { strictFinance.assertSlackAuthorized('legacy-shared-connect'); }
+    catch (e) { return json(423, { error: e.message }); }
+    return json(409, { error: 'Slack apps must be connected through the identity-bound per-agent route.' });
+  }
   let body; try { body = JSON.parse(await readBody(req, 1 << 16)) || {}; } catch (e) { return json(400, { error: 'bad json' }); }
   if (id === 'slack' && slackHalt.halted()) return json(409, { error: 'Slack is paused by E-STOP; explicitly resume the station before reconnecting.' });
   const saved = (channelSecrets && channelSecrets[id]) || {};
@@ -24214,6 +24563,11 @@ async function handleChannelOwnerPair(req, res, id) {
 // POST /api/channels/<id>/sync — refresh the agent identity the channel runs as (mirrors handleChannelSync).
 async function handleGenericChannelSync(req, res, id) {
   const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  if (id === 'slack') {
+    try { strictFinance.assertSlackAuthorized('legacy-shared-sync'); }
+    catch (e) { return json(423, { error: e.message }); }
+    return json(409, { error: 'Slack app identities are immutable; use the per-agent Slack bot controls.' });
+  }
   let body; try { body = JSON.parse(await readBody(req, 1 << 16)) || {}; } catch (e) { return json(400, { error: 'bad json' }); }
   const rec = (channelSecrets && channelSecrets[id]) || null;
   const hasAuth = rec && (id === 'signal' ? (rec.endpoint && rec.account) : (rec.token || channelTokenRuntime[id]));
@@ -24248,7 +24602,19 @@ async function handleGenericChannelDisconnect(req, res, id) {
     return respondJson(res, 423, { ok: false, code: e.code, error: e.message });
   }
   const purge = !!body.purge;
+  if (id === 'slack' && Object.keys(slackBotRecords()).length) {
+    const disabledBots = {};
+    for (const [botId, record] of Object.entries(slackBotRecords()))
+      disabledBots[botId] = Object.assign({}, record, { enabled: false });
+    const previousSecrets = channelSecrets;
+    channelSecrets = Object.assign({}, channelSecrets, { slackBots: disabledBots });
+    if (!saveChannelSecrets(channelSecrets)) {
+      channelSecrets = previousSecrets;
+      return respondJson(res, 500, { connected: false, persisted: false, error: 'could not prove all Slack agent bots were disabled.' });
+    }
+  }
   stopGenericChannel(id);
+  if (id === 'slack') stopAllSlackAgentBots();
   let persisted = true;
   let removedConfiguration = false;
   if (channelSecrets && channelSecrets[id]) {

@@ -39,6 +39,13 @@ denied(() => slackSendGuard.assertTool({ name: 'channel.send', args: { target: '
 denied(() => guard.assertTool({ name: 'channel.send', args: { target: 'slack-chat' } }, { provenance: 'host' }));
 const unapprovedSlack = makeStrictFinance({ read: () => config, onError() {}, isSlackTarget: () => true, slackAuthorized: () => false });
 denied(() => unapprovedSlack.assertTool({ name: 'channel.send', args: { target: 'slack-chat' } }, { provenance: 'host' }));
+for (const path of ['/api/channels/slack/bots/connect', '/api/channels/slack/bots/B123ABC/connect',
+  '/api/channels/slack/bots/B123ABC/owner/pair']) {
+  assert.match(unapprovedSlack.routeRefusal('POST', path), /Slack requires a standing local authorization/);
+  assert.equal(slackSendGuard.routeRefusal('POST', path), null, 'authorized per-agent Slack routes remain usable');
+}
+assert.equal(guard.routeRefusal('POST', '/api/channels/slack/bots/B123ABC/owner/revoke'), null,
+  'owner revocation remains available as a safety-reducing action');
 const brokenSlackTarget = makeStrictFinance({ read: () => config, onError() {}, isSlackTarget: () => { throw new Error('unavailable'); }, slackAuthorized: () => true });
 denied(() => brokenSlackTarget.assertTool({ name: 'channel.send', args: { target: 'slack-chat' } }, { provenance: 'host' }));
 assert.throws(() => validateConfig({ ...config, localModels: ['qwen3:cloud'] }), /Invalid/);

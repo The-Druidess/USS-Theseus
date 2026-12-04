@@ -62,6 +62,10 @@
     const id = String(botId || '');
     return /^\d+$/.test(id) && id.length <= 20 ? 'telegram:' + id : '';
   }
+  function slackBotSecretId(botId) {
+    const id = String(botId || '');
+    return /^B[A-Z0-9]{1,20}$/.test(id) ? 'slack:' + id : '';
+  }
 
   // pull the secret fields out of ONE channel record. Returns { config, token } where config is a shallow clone
   // MINUS every secret field (token AND key) and token is the extracted bot token (import candidate; '' when absent).
@@ -118,6 +122,17 @@
           else bots[botId] = record;
         }
         out[k] = bots;
+      } else if (k === 'slackBots' && isChannelRecord(src[k])) {
+        const bots = {};
+        for (const botId of Object.keys(src[k])) {
+          const record = src[k][botId];
+          const secretId = slackBotSecretId(botId);
+          if (isChannelRecord(record)) {
+            const split = splitSecret(record);
+            bots[botId] = secretId && split.token && durable(secretId, split.token) ? split.config : splitKeyOnly(record);
+          } else bots[botId] = record;
+        }
+        out[k] = bots;
       } else out[k] = src[k];
     }
     return out;
@@ -172,6 +187,14 @@
           bots[botId] = isChannelRecord(record) ? migrateRecord(telegramBotSecretId(botId), record) : record;
         }
         config[k] = bots;
+      } else if (k === 'slackBots' && isChannelRecord(src[k])) {
+        const bots = {};
+        for (const botId of Object.keys(src[k])) {
+          const record = src[k][botId];
+          const secretId = slackBotSecretId(botId);
+          bots[botId] = isChannelRecord(record) ? migrateRecord(secretId, record) : record;
+        }
+        config[k] = bots;
       } else {
         config[k] = src[k];
       }
@@ -210,5 +233,5 @@
     };
   }
 
-  return { CHANNEL_IDS, TOKEN_FIELDS, STRIP_FIELDS, telegramBotSecretId, splitSecret, splitKeyOnly, stripTokens, hasStrippableSecret, migratePlaintext, makeVerifiedPersist };
+  return { CHANNEL_IDS, TOKEN_FIELDS, STRIP_FIELDS, telegramBotSecretId, slackBotSecretId, splitSecret, splitKeyOnly, stripTokens, hasStrippableSecret, migratePlaintext, makeVerifiedPersist };
 });

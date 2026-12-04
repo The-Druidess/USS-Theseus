@@ -287,6 +287,9 @@
   function makeChannelHub(opts) {
     const o = opts || {};
     const channel = o.channel || 'telegram';
+    const AID_RE = /^[A-Za-z0-9_-]{1,40}$/;   // notebook/fs-jail agentId grammar (a configured agentId must match)
+    const fixedAgentId = (channel === 'slack' && AID_RE.test(String(o.fixedAgentId || '')))
+      ? String(o.fixedAgentId) : '';
     const runOnce = o.runOnce;
     const store = o.store;
     const send = o.send;
@@ -571,7 +574,6 @@
     const personaFor = typeof o.persona === 'function' ? o.persona
       : (() => { const p = (typeof o.persona === 'string' && o.persona) || DEFAULT_PERSONA; return () => p; });
 
-    const AID_RE = /^[A-Za-z0-9_-]{1,40}$/;   // notebook/fs-jail agentId grammar (a configured agentId must match)
     // chatId -> { runId, abort, superseded, agentId, startedAt } (one run per CONVERSATION, not per agent). The
     // record is the SINGLE source of truth for this channel's live runs: E-STOP reads it (killAll in halt.js) AND
     // GET /api/state/snapshot reads it (so a reconnect never wipes a live channel run's floor/HUD state — the
@@ -1269,6 +1271,7 @@
     }
 
     function currentBoundAgent(chatId, boundAgentId, sec) {
+      if (fixedAgentId) return fixedAgentId;
       if (boundAgentId) return boundAgentId;
       if (sec && sec.agentId && AID_RE.test(String(sec.agentId))) return String(sec.agentId);
       return agentIdFor(chatId);
@@ -1288,6 +1291,11 @@
       try { roster = rosterFn ? (rosterFn() || []) : null; }
       catch (e) { try { console.error('[' + channel + '] roster lookup threw in /' + cmd + ':', (e && e.message) || e); } catch (_) {} await deliver(chatId, '⚠ Could not read the agent roster right now — try again in a moment.', '', 'error'); return; }
       const boundId = currentBoundAgent(chatId, boundAgentId, sec);
+      if (fixedAgentId && cmd === 'talk') {
+        const own = (roster || []).find(x => String(x.agentId) === fixedAgentId);
+        await deliver(chatId, 'This Slack app is permanently assigned to ' + (own && own.name || fixedAgentId) + '. Use that agent’s own Slack app to reach another agent.', '', 'command');
+        return;
+      }
       // NOTE: no dedicated channel.command/rebind/model bus events — shared/events.js is owned by another
       // workstream (additive-only, by request). The command's honest confirmation is the reply itself; the
       // downstream binding/roster writes are observable in the chatmap + roster files. See report.
@@ -1487,6 +1495,7 @@
 
       if (cmd === 'agents' || cmd === 'whoami') {
         if (!roster || !roster.length) { await deliver(chatId, 'No roster is available to this channel yet.', '', 'command'); return; }
+        if (fixedAgentId) roster = roster.filter(a => String(a.agentId) === fixedAgentId);
         if (cmd === 'whoami') {
           const me = roster.find(a => String(a.agentId) === String(boundId));
           await deliver(chatId, me ? ('You are talking to ' + fmtAgentLine(me, boundId).trim()) : ('This chat is bound to "' + boundId + '" (not in the current roster).'), '', 'command');
@@ -1966,10 +1975,10 @@
       const routedRaw = channel !== 'slack' && resolveAgent ? resolveAgent({ tag, chatId, text: msg.text, boundAgentId }) : null;
       const routed = (routedRaw && typeof routedRaw === 'object') ? routedRaw.agentId : routedRaw;
       const routedDock = (routedRaw && typeof routedRaw === 'object' && routedRaw.dockId != null && AID_RE.test(String(routedRaw.dockId))) ? String(routedRaw.dockId) : null;
-      const agentId = (routed && AID_RE.test(String(routed))) ? String(routed)
+      const agentId = fixedAgentId || ((routed && AID_RE.test(String(routed))) ? String(routed)
         : boundAgentId
         ? boundAgentId
-        : (sec.agentId && AID_RE.test(String(sec.agentId))) ? String(sec.agentId) : agentIdFor(chatId);
+        : (sec.agentId && AID_RE.test(String(sec.agentId))) ? String(sec.agentId) : agentIdFor(chatId));
       if (channel === 'slack' && (!senderIsOwner || String(msg.chatType || '') !== 'dm' || !slackAgentAllowed(agentId))) {
         await deliver(chatId, 'Slack cannot route this message: the owner DM or agent clearance is not verified.', '', 'error');
         return;
@@ -1995,7 +2004,7 @@
       // /model and the notifier all started asserting an agent the user never chose. Persist only when the chat is
       // unbound or the resolution agrees with the binding.
       // (bindChats:false — an ephemeral proof chat never becomes addressed; see the option note above.)
-      try { if (bindChats && typeof store.saveChatRecord === 'function' && (!boundAgentId || boundAgentId === agentId)) store.saveChatRecord(chatId, { agentId: agentId, channel: channel, streamId: canonicalStreamId || undefined }); } catch (e) { failNote('channels.hub.chatRecord.save', e); }
+      try { if (bindChats && typeof store.saveChatRecord === 'function' && (fixedAgentId || !boundAgentId || boundAgentId === agentId)) store.saveChatRecord(chatId, { agentId: agentId, channel: channel, streamId: canonicalStreamId || undefined }); } catch (e) { failNote('channels.hub.chatRecord.save', e); }
 
       // announce the SINGLE resolution to the host (workitem crate + queue HUD attribution — one truth).
       // isTask rides along: the BELT IS WORK-ONLY (Andrew's ruling 2026-07-05) — the host places a crate only

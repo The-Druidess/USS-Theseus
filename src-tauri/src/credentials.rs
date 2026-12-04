@@ -170,6 +170,10 @@ pub(crate) fn is_known_channel(channel: &str) -> bool {
         || channel.strip_prefix("telegram:").is_some_and(|id| {
             !id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit())
         })
+        || channel.strip_prefix("slack:").is_some_and(|id| {
+            id.len() >= 2 && id.len() <= 21 && id.starts_with('B')
+                && id.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        })
 }
 
 fn channel_keychain_account(channel: &str) -> String {
@@ -235,6 +239,29 @@ pub(crate) fn read_telegram_bot_tokens(workspaces: &Path) -> BTreeMap<String, St
         .take(200)
         .filter_map(|bot_id| {
             read_channel_token(&format!("telegram:{bot_id}"))
+                .map(|token| (bot_id.to_string(), token))
+        })
+        .collect()
+}
+
+/// Keychain-backed tokens for saved agent-bound Slack apps, keyed by their confirmed Slack bot id.
+pub(crate) fn read_slack_bot_tokens(workspaces: &Path) -> BTreeMap<String, String> {
+    let file = workspaces.join("channels").join("secrets.json");
+    let json: serde_json::Value = match std::fs::read_to_string(file)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    {
+        Some(json) => json,
+        None => return BTreeMap::new(),
+    };
+    json.get("slackBots")
+        .and_then(|value| value.as_object())
+        .into_iter()
+        .flat_map(|bots| bots.keys())
+        .filter(|bot_id| is_known_channel(&format!("slack:{bot_id}")))
+        .take(200)
+        .filter_map(|bot_id| {
+            read_channel_token(&format!("slack:{bot_id}"))
                 .map(|token| (bot_id.to_string(), token))
         })
         .collect()
@@ -417,6 +444,36 @@ pub(crate) fn migrate_channel_tokens_with(store: &dyn ChannelSecretStore, worksp
         let channel = format!("telegram:{bot_id}");
         if store.read(&channel).is_none() {
             let _ = store.write(&channel, &token); // outcome is judged by the read-back below
+        }
+
+        let slack_tokens: Vec<(String, String)> = json
+            .get("slackBots")
+            .and_then(|value| value.as_object())
+            .into_iter()
+            .flat_map(|bots| bots.iter())
+            .filter_map(|(bot_id, record)| {
+                let channel = format!("slack:{bot_id}");
+                if !is_known_channel(&channel) {
+                    return None;
+                }
+                record.get("token").and_then(|value| value.as_str()).map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(|token| (bot_id.clone(), token.to_string()))
+            })
+            .take(200)
+            .collect();
+        for (bot_id, token) in slack_tokens {
+            let channel = format!("slack:{bot_id}");
+            if store.read(&channel).is_none() {
+                let _ = store.write(&channel, &token);
+            }
+            let keychain_has_it = store.read(&channel).map(|stored| stored == token).unwrap_or(false);
+            if keychain_has_it {
+                if let Some(record) = json.get_mut("slackBots").and_then(|value| value.get_mut(&bot_id)).and_then(|value| value.as_object_mut()) {
+                    record.remove("token");
+                    changed = true;
+                }
+            }
         }
         let keychain_has_it = store
             .read(&channel)

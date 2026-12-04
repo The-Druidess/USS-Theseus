@@ -7,6 +7,7 @@ globalThis.fetch = async (input, init) => {
   const url = String(input);
   if (url.startsWith('https://slack.com/api/')) {
     fs.appendFileSync(calls, JSON.stringify({ url, redirect: init.redirect }) + '\n');
+    if (url.endsWith('/auth.test')) return Response.json({ ok: true, bot_id: 'B123ABC', user_id: 'U123ABC', team_id: 'T123ABC' });
     if (url.endsWith('/apps.connections.open'))
       return Response.json({ ok: true, url: 'wss://wss-primary.slack.com/link/?ticket=fake' });
     if (url.endsWith('/chat.postMessage')) return Response.json({ ok: true, ts: '1.1' });

@@ -7,14 +7,18 @@ const { makeChannelStore } = require('../sidecar/channels/store.js');
 const { enable } = require('../scripts/enable-strict-finance.cjs');
 
 function seedAuthority(host) {
-  const agents = [{ id: 'agent', name: 'COMMANDER' }, { id: 'worker', name: 'RESEARCHER 2' }];
+  const agents = [
+    { id: 'agent', name: 'COMMANDER', provider: 'ollama', model: 'qwen3.5:4b' },
+    { id: 'engineer', name: 'CHIEF ENGINEER', provider: 'ollama', model: 'qwen3.5:4b' },
+    { id: 'worker', name: 'RESEARCHER 2', provider: 'ollama', model: 'qwen3.5:4b' }
+  ];
   fs.writeFileSync(path.join(host.workspace, 'agent.save.json'), JSON.stringify({
     version: 1, agentId: 'agent', updatedAt: 1, doc: {
-      qTerminal: { hierarchy: 'Q - Level 0\nCommander - Level 1' }, agents
+      qTerminal: { hierarchy: 'Q - Level 0\nCommander - Level 1\nChief Engineer - Level 2' }, agents
     }
   }));
   fs.writeFileSync(path.join(host.workspace, 'agent.roster.json'), JSON.stringify({
-    version: 1, agents: agents.map(a => ({ agentId: a.id, name: a.name }))
+    version: 1, agents: agents.map(a => ({ agentId: a.id, name: a.name, provider: a.provider, model: a.model }))
   }));
 }
 
@@ -28,8 +32,11 @@ function seedAuthority(host) {
   store.saveChatRecord('D1', { channel: 'slack', chatId: 'D1', agentId: 'worker', streamId: 'stream1', approvals: false });
   const calls = () => fs.existsSync(callsFile)
     ? fs.readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
-  const connect = () => host.json('POST', '/api/channels/slack/connect', {
-    token: 'xoxb-fake xapp-fake', provider: 'ollama', model: 'qwen3.5:4b'
+  const connect = () => host.json('POST', '/api/channels/slack/bots/connect', {
+    token: 'xoxb-fake xapp-fake', agentId: 'agent', provider: 'ollama', model: 'qwen3.5:4b'
+  });
+  const legacyConnect = () => host.json('POST', '/api/channels/slack/connect', {
+    token: 'xoxb-fake xapp-fake', agentId: 'agent', provider: 'ollama', model: 'qwen3.5:4b'
   });
   try {
     enable(host.workspace, ['qwen3.5:4b']);
@@ -56,18 +63,34 @@ function seedAuthority(host) {
     assert.deepEqual(calls(), []);
     assert.equal((await host.json('POST', '/api/channels/slack/authorization', { authorized: true, confirm: true })).status, 200);
     assert.equal((await host.json('GET', '/api/finance/strict')).body.slackException, true);
-    assert.equal((await connect()).status, 200);
-    const workerConnect = await host.json('POST', '/api/channels/slack/connect', {
+    const connected = await connect();
+    assert.equal(connected.status, 200, JSON.stringify(connected.body));
+    assert.equal((await legacyConnect()).status, 409, 'shared Slack identity setup is rejected in favor of per-agent apps');
+    const reassignment = await host.json('POST', '/api/channels/slack/bots/connect', {
+      token: 'xoxb-fake xapp-fake', provider: 'ollama', model: 'qwen3.5:4b', agentId: 'engineer'
+    });
+    assert.equal(reassignment.status, 409, 'a confirmed Slack bot id cannot be reassigned to another verified agent');
+    const workerConnect = await host.json('POST', '/api/channels/slack/bots/connect', {
       token: 'xoxb-fake xapp-fake', provider: 'ollama', model: 'qwen3.5:4b', agentId: 'worker'
     });
     assert.equal(workerConnect.status, 403, 'connector cannot bind an unverified worker');
     const workerSync = await host.json('POST', '/api/channels/slack/sync', { agentId: 'worker' });
-    assert.equal(workerSync.status, 423, 'Strict Finance still blocks the broader connector sync route');
+    assert.equal(workerSync.status, 423, 'Strict Finance blocks the legacy Slack sync route');
     for (let i = 0; i < 80 && !calls().some(call => call.socket); i++) await new Promise(resolve => setTimeout(resolve, 25));
     assert.ok(calls().some(call => call.url === 'https://slack.com/api/apps.connections.open' && call.redirect === 'manual'));
     assert.ok(calls().some(call => call.socket === 'wss-primary.slack.com'));
+    assert.equal((await host.json('POST', '/api/channels/slack/disconnect', {})).status, 200);
+    const disconnected = await host.json('GET', '/api/channels/status');
+    assert.equal(disconnected.body.slack.agentBots[0].enabled, false, 'global disconnect durably disables per-agent Slack bots');
+    assert.equal(disconnected.body.slack.agentBots[0].connected, false, 'global disconnect stops per-agent transports');
+    assert.equal((await host.json('POST', '/api/channels/slack/bots/B123ABC/connect', {})).status, 200,
+      'the identity-bound bot can be explicitly reconnected');
     assert.equal((await host.json('POST', '/api/halt', {})).status, 200);
     assert.equal((await connect()).status, 409);
+    const callsBeforeHaltedResume = calls().length;
+    assert.equal((await host.json('POST', '/api/channels/slack/bots/B123ABC/connect', {})).status, 409,
+      'E-STOP blocks per-agent reconnect before any Slack credential probe');
+    assert.equal(calls().length, callsBeforeHaltedResume);
     await host.restart();
     assert.equal(store.getChatRecord('D1').agentId, 'agent', 'handoff survives restart');
     assert.equal(store.getChatRecord('D1').streamId, 'stream1', 'handoff preserves the workstream');
@@ -94,7 +117,7 @@ function seedAuthority(host) {
     assert.equal(handoff.body.agentId, 'agent');
     assert.equal((await damaged.json('POST', '/api/browser/view/open', {})).status, 423,
       'damaged finance policy still blocks unrelated services');
-    assert.equal((await damaged.json('POST', '/api/channels/slack/connect', {})).status, 423,
+    assert.equal((await damaged.json('POST', '/api/channels/slack/bots/connect', {})).status, 423,
       'handoff does not authorize Slack connectivity');
   } finally { await damaged.dispose(); }
   const normal = SidecarFixture.create({
@@ -104,10 +127,10 @@ function seedAuthority(host) {
   try {
     seedAuthority(normal);
     await normal.start();
-    assert.equal((await normal.json('POST', '/api/channels/slack/connect', {
+    assert.equal((await normal.json('POST', '/api/channels/slack/bots/connect', {
       token: 'xoxb-fake xapp-fake', provider: 'ollama', model: 'qwen3.5:4b', agentId: 'agent'
     })).status, 200);
-    assert.equal((await normal.json('POST', '/api/channels/slack/sync', { agentId: 'worker' })).status, 403,
-      'connector sync cannot rebind an unverified worker');
+    assert.equal((await normal.json('POST', '/api/channels/slack/sync', { agentId: 'worker' })).status, 409,
+      'legacy connector sync cannot rebind any Slack identity');
   } finally { await normal.dispose(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

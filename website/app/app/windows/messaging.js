@@ -83,31 +83,32 @@
         errHint: ' — check the bot token / MESSAGE CONTENT intent' },
 
       { id: 'slack', title: 'SLACK', pre: 'sl', accent: '#b98ec8',
-        // HONESTY: channel messages need a chat allowlist no production path supplies yet — DMs only today.
-        // audit finding 5: Slack appears in BOTH panels — say which direction THIS one is.
-        tagline: 'DM your Slack app to talk to your agent. Channel conversations are not supported yet. To let your agent use Slack as a tool, open ABILITIES.',
+        tagline: 'Each agent uses a separate, identity-verified Slack app. A bot cannot switch or speak as another roster agent.',
         verb: 'receiving',
         steps: [
-          'Open <b>api.slack.com/apps</b> → <b>Create New App</b> → From scratch.',
-          'Enable <b>Socket Mode</b> (Settings → Socket Mode) and create an <b>app-level token</b> with <code>connections:write</code> (starts <code>xapp-</code>).',
-          'Under <b>OAuth &amp; Permissions</b> add bot scopes <code>chat:write</code>, <code>im:history</code>, <code>channels:history</code> → <b>Install to Workspace</b> → copy the <b>bot token</b> (starts <code>xoxb-</code>).',
-          'Under <b>Event Subscriptions</b> subscribe the bot to <code>message.im</code>.',
-          '<b>Pair your account.</b> StarNet shows a <code>pair</code> message with a one-time code. Send it to the bot from YOUR account (no slash — Slack reserves <code>/</code>). Until you do, the bot refuses every message.'
+          'Create a separate Slack app for the selected agent at <b>api.slack.com/apps</b>. Do not reuse another agent’s app.',
+          'Enable Socket Mode and create an app-level token with <code>connections:write</code> (starts <code>xapp-</code>).',
+          'Add <code>chat:write</code> and <code>im:history</code>, install the app, and copy its bot token (starts <code>xoxb-</code>).',
+          'Subscribe to <code>message.im</code>. Choose the agent in StarNet and add this app; StarNet confirms the Slack bot ID before saving the assignment.',
+          '<b>Pair the owner separately for this bot.</b> Send its one-time <code>pair</code> code from your Slack account. Each bot stays locked to its assigned roster agent.'
         ],
-        note: 'Both tokens are saved on this machine and never displayed.',
-        fieldsHtml: '<label class="ch-lbl" for="sl-bot-token">BOT TOKEN <span class="dim">— xoxb-…, from OAuth &amp; Permissions</span></label>' +
+        note: 'Each token pair is stored separately. Bot ID, roster ID, title and rank must match; cross-agent switching is refused.',
+        fieldsHtml: '<label class="ch-lbl" for="sl-agent">ROSTER AGENT <span class="dim">— one app per confirmed agent</span></label>' +
+          '<select id="sl-agent" class="key-input"></select>' +
+          '<label class="ch-lbl" for="sl-bot-token">BOT TOKEN <span class="dim">— xoxb-…, from OAuth &amp; Permissions</span></label>' +
           '<input id="sl-bot-token" type="password" class="key-input" placeholder="xoxb-..." autocomplete="off" spellcheck="false">' +
           '<label class="ch-lbl" for="sl-app-token">APP-LEVEL TOKEN <span class="dim">— xapp-…, from Socket Mode</span></label>' +
           '<input id="sl-app-token" type="password" class="key-input" placeholder="xapp-..." autocomplete="off" spellcheck="false">',
         read: (b) => {
           const bot = (b.querySelector('#sl-bot-token').value || '').trim();
           const app = (b.querySelector('#sl-app-token').value || '').trim();
-          return { token: (bot && app) ? (bot + ' ' + app) : (bot || app) };   // combined secret; sidecar splits by prefix
+          return { token: (bot && app) ? (bot + ' ' + app) : (bot || app), agentId: (b.querySelector('#sl-agent').value || '').trim() };
         },
         clear: (b) => { b.querySelector('#sl-bot-token').value = ''; b.querySelector('#sl-app-token').value = ''; },
         emptyMsg: 'paste BOTH Slack tokens first (xoxb-… and xapp-…)',
-        okMsg: '✓ connected — DM your Slack app',
-        extraHtml: '<div class="ch-bots"><div class="ch-bots-head">Slack delivery safety</div><p class="ch-note" id="sl-finance-status">Checking Slack authorization…</p>' +
+        okMsg: '✓ Slack bot identity confirmed — finish owner pairing',
+        extraHtml: '<div class="ch-bots" id="sl-agent-bots"><div class="ch-bots-head">Per-agent Slack representatives</div><div id="sl-agent-bots-list"></div></div>' +
+          '<div class="ch-bots"><div class="ch-bots-head">Slack delivery safety</div><p class="ch-note" id="sl-finance-status">Checking Slack authorization…</p>' +
           '<button type="button" class="bb xs" id="sl-finance-authorize">AUTHORIZE SLACK</button> ' +
           '<button type="button" class="bb xs" id="sl-finance-revoke">REVOKE SLACK</button><p class="ch-note">Authorization permits only the Slack connector, including reconnects; Slack charges are not verified. Revoking disconnects it.</p>' +
           '<p class="ch-note" id="sl-review">Checking journal status…</p>' +
@@ -320,6 +321,68 @@
       const wrap = body.querySelector('#tg-bots');
       if (wrap) wrap.classList.toggle('empty', !(Array.isArray(bots) && bots.length));
     }
+    function paintSlackAgentBots(bots) {
+      const list = body.querySelector('#sl-agent-bots-list');
+      if (!list) return;
+      list.replaceChildren();
+      for (const item of (Array.isArray(bots) ? bots : [])) {
+        const row = document.createElement('div');
+        row.className = 'tg-bot-row' + (item.acceptingDms ? ' on' : '');
+        row.dataset.bot = String(item.botId || '');
+        const name = document.createElement('span');
+        name.className = 'tg-bot-name';
+        name.textContent = (item.agentName || item.agentId || 'unassigned') + ' (' + (item.agentId || '?') + ') · '
+          + (item.role || 'rank unverified') + (Number.isInteger(item.level) ? ' L' + item.level : '')
+          + ' · Slack bot ' + (item.botId || '?') + ' / ' + (item.slackUserId || '?');
+        const state = document.createElement('span');
+        const blocked = item.connected && (!item.acceptingDms || item.runReady === false);
+        state.className = 'ch-state ' + (blocked ? 'st-err' : stateClass(item.connected, item.state === 'connecting', item.state, item.configured));
+        state.textContent = item.runReady === false ? '✕ agent unavailable · ' + (item.runDetail || '')
+          : item.acceptingDms ? '● connected · owner paired'
+          : item.connected ? '◐ connected · pair owner'
+          : item.state === 'error' ? '✕ ' + (item.detail || 'connection error')
+          : item.enabled === false ? '○ off' : item.configured ? '○ saved · offline' : '○ not configured';
+        if (item.warning) state.textContent += ' ⚠ ' + item.warning;
+        row.appendChild(name); row.appendChild(state);
+        const button = (label, action, danger) => {
+          const b = document.createElement('button');
+          b.className = 'bb xs' + (danger ? ' danger' : '');
+          b.textContent = label; b.dataset.act = action; b.dataset.bot = item.botId;
+          row.appendChild(b);
+        };
+        if (!item.ownerLocked && item.configured) button('PAIR', 'pair', false);
+        else if (item.ownerLocked) button('UNPAIR', 'revokeOwner', true);
+        if (!item.connected && item.configured) button('⏵', 'resume', false);
+        if (item.connected || item.enabled !== false) button('⏏', 'off', false);
+        button('⌫', 'forget', true);
+        list.appendChild(row);
+      }
+      const wrap = body.querySelector('#sl-agent-bots');
+      if (wrap) wrap.classList.toggle('empty', !(Array.isArray(bots) && bots.length));
+    }
+
+    const slackAgentSelect = body.querySelector('#sl-agent');
+    function fillSlackAgents() {
+      if (!slackAgentSelect) return;
+      const current = slackAgentSelect.value;
+      slackAgentSelect.replaceChildren();
+      for (const ag of (Array.isArray(H.present) ? H.present : [])) {
+        if (!ag || !ag.id) continue;
+        const option = document.createElement('option');
+        option.value = String(ag.id);
+        option.textContent = (ag.name || ag.id) + ' (' + ag.id + ')' + (ag.role ? ' · ' + ag.role : '');
+        slackAgentSelect.appendChild(option);
+      }
+      if (!slackAgentSelect.options.length) {
+        const option = document.createElement('option');
+        option.value = ''; option.textContent = 'No roster agents synchronized';
+        slackAgentSelect.appendChild(option);
+      } else if (current && Array.from(slackAgentSelect.options).some(option => option.value === current)) {
+        slackAgentSelect.value = current;
+      }
+    }
+    fillSlackAgents();
+    if (slackAgentSelect) slackAgentSelect.addEventListener('focus', fillSlackAgents);
 
     function paintCard(c, st) {
       const el = body.querySelector('#' + c.pre + '-status');
@@ -399,16 +462,26 @@
       const dBtn = body.querySelector('#' + c.pre + '-disconnect');
       const fBtn = body.querySelector('#' + c.pre + '-forget');
       if (cBtn) {
-        cBtn.disabled = inFlight;
-        cBtn.textContent = inFlight ? '◐ CONNECTING…' : (configured && !conn ? '⏵ RESUME' : '⏼ CONNECT');
+        cBtn.disabled = c.id === 'slack' ? false : inFlight;
+        cBtn.textContent = c.id === 'slack' ? '+ ADD AGENT APP'
+          : inFlight ? '◐ CONNECTING…' : (configured && !conn ? '⏵ RESUME' : '⏼ CONNECT');
       }
-      if (dBtn) { dBtn.style.display = (conn || configured) ? '' : 'none'; if (!(conn || configured)) disarm(c.pre + '-disconnect', dBtn, '⏏ DISCONNECT'); }
-      if (fBtn) { fBtn.style.display = configured ? '' : 'none'; if (!configured) disarm(c.pre + '-forget', fBtn, c.id === 'signal' ? '✕ REMOVE CONFIGURATION' : '⌫ FORGET'); }
+      const legacyConfigured = c.id === 'slack' ? !!(st && st.legacyConfigured) : configured;
+      if (dBtn) {
+        const showDisconnect = c.id === 'slack' ? legacyConfigured : (conn || configured);
+        dBtn.style.display = showDisconnect ? '' : 'none';
+        if (!showDisconnect) disarm(c.pre + '-disconnect', dBtn, '⏏ DISCONNECT');
+      }
+      if (fBtn) {
+        const showForget = c.id === 'slack' ? legacyConfigured : configured;
+        fBtn.style.display = showForget ? '' : 'none';
+        if (!showForget) disarm(c.pre + '-forget', fBtn, c.id === 'signal' ? '✕ REMOVE CONFIGURATION' : '⌫ FORGET');
+      }
 
       // saved-but-offline: swap the password placeholder to a non-echoing hint (never render the secret).
       body.querySelectorAll('#ch-card-' + c.id + ' input[type=password]').forEach(inp => {
         if (savedPlaceholder[inp.id] == null) savedPlaceholder[inp.id] = inp.getAttribute('placeholder') || '';
-        inp.placeholder = (configured && !inp.value) ? '•••• saved — paste to replace' : savedPlaceholder[inp.id];
+        inp.placeholder = ((c.id === 'slack' ? legacyConfigured : configured) && !inp.value) ? '•••• saved — paste to replace' : savedPlaceholder[inp.id];
       });
 
       if (c.id === 'telegram') {
@@ -430,6 +503,9 @@
           delete pairingInstruction.telegram;
           setMsg(msgEl, 'pairing code expired — click PAIR OWNER for a fresh one', 'info');
         }
+      }
+      if (c.id === 'slack') {
+        try { paintSlackAgentBots(st && st.agentBots); } catch (_) {}
       }
 
       if (c.id !== 'telegram') {
@@ -621,11 +697,64 @@
             inp.value = norm;
           }
         }
+        if (c.id === 'slack') fillSlackAgents();
         const vals = c.read(body);
+        if (c.id === 'slack') {
+          const msg = msgEl;
+          const agentId = vals.agentId;
+          const ag = (H.present || []).find(a => a && a.id === agentId) || null;
+          if (!vals.token || !(/xoxb-/.test(vals.token) && /xapp-/.test(vals.token))) {
+            sfx('bad'); setMsg(msg, c.emptyMsg, ''); return;
+          }
+          if (!ag) { sfx('bad'); setMsg(msg, 'select an agent from the synchronized roster first', ''); return; }
+          const provider = ag.provider || ((typeof Harness !== 'undefined' && Harness.getProv) ? Harness.getProv() : 'openrouter');
+          const usingCodex = provider === 'codex' || provider === 'openai-codex';
+          const usingOAuth = usingCodex || provider === 'grok' || provider === 'kimi';
+          const key = (typeof Harness !== 'undefined' && Harness.getKey) ? (Harness.getKey(provider) || '') : '';
+          const baseUrl = (typeof Harness !== 'undefined' && Harness.getBaseUrl) ? (Harness.getBaseUrl(provider) || '') : '';
+          const hasStoredKey = !!(typeof Harness !== 'undefined' && Harness.configured && Harness.configured(provider));
+          const model = ag.model || '';
+          if (!model || (!usingOAuth && !key && !hasStoredKey)) {
+            sfx('bad'); setMsg(msg, '✕ connect this agent\'s provider + model in SETTINGS first', '');
+            const link = document.createElement('button'); link.className = 'ch-door'; link.textContent = 'open SETTINGS → AI & MODELS';
+            link.addEventListener('click', () => { try { openTerm('settings', 'providers'); } catch (_) {} });
+            msg.appendChild(document.createTextNode(' ')); msg.appendChild(link);
+            return;
+          }
+          try {
+            setMsg(msg, 'confirming this Slack app identity and assigning it to ' + (ag.name || agentId) + '…', 'info');
+            const r = await Harness.api.post('/api/channels/slack/bots/connect', {
+              token: vals.token, agentId, key, model, provider, baseUrl,
+              reasoningEffort: ag.reasoningEffort || ((typeof Harness.getReasoningEffort === 'function') ? Harness.getReasoningEffort(provider) : 'medium'),
+              system: ag.systemPrompt || '', agentName: ag.name || ''
+            });
+            const j = r.j || {};
+            if (!r.ok || j.error || !j.botId || j.persisted !== true) {
+              sfx('bad'); setMsg(msg, '✕ ' + (j.error || ('HTTP ' + r.status)), '');
+              refreshAll(); return;
+            }
+            let localFallback = false;
+            if (typeof Harness.storeChannelToken === 'function') {
+              const stored = await Harness.storeChannelToken('slack:' + j.botId, vals.token);
+              localFallback = !stored && !!(Harness.isDesktop && Harness.isDesktop());
+            }
+            c.clear(body);
+            sfx('click');
+            const identity = 'verified Slack bot ' + j.botId + ' / user ' + j.slackUserId + ' assigned to '
+              + (j.agentName || agentId) + ' (' + agentId + '), ' + j.role + ' L' + j.level + '.';
+            const pairing = j.pairingCode
+              ? ' DM that bot from your Slack account: pair ' + j.pairingCode + ' (expires in 10 minutes).'
+              : ' Pairing is already configured for this bot.';
+            setMsg(msg, '✓ ' + identity + pairing + (localFallback ? ' Token remains saved locally; OS keychain storage failed.' : ''), 'info');
+          } catch (e) {
+            sfx('bad'); setMsg(msg, '✕ ' + ((e && e.message) || 'failed to reach the sidecar'), '');
+          }
+          refreshAll();
+          return;
+        }
         const hasFreshAuth = !!(vals.token || vals.endpoint || vals.account);
         // a saved config can be reused (one-click reconnect) — fresh credentials only required on first setup.
         if (!hasFreshAuth && !configuredById[c.id]) { sfx('bad'); setMsg(msgEl, c.emptyMsg, ''); return; }
-        if (c.id === 'slack' && vals.token && !(/xoxb-/.test(vals.token) && /xapp-/.test(vals.token))) { sfx('bad'); setMsg(msgEl, c.emptyMsg, ''); return; }
         const provider = (typeof Harness !== 'undefined' && Harness.getProv) ? Harness.getProv() : 'openrouter';
         const usingCodex = provider === 'codex' || provider === 'openai-codex';
         const key = (typeof Harness !== 'undefined' && Harness.getKey) ? (Harness.getKey(provider) || '') : '';
@@ -896,6 +1025,55 @@
               if (kcCleared) { sfx('click'); setMsg(msgEl, 'bot forgotten — its stored token was purged', 'info'); }
               else { sfx('bad'); setMsg(msgEl, '⚠ bot record removed, but the OS keychain token could not be deleted; try FORGET again after re-adding it', ''); }
             }
+          } catch (_) { sfx('bad'); setMsg(msgEl, '✕ could not reach the sidecar', ''); }
+          refreshAll();
+        });
+      });
+    })();
+
+    // ---- Slack identities are one-to-one with roster agents; no shared-bot switching route is exposed here. ----
+    (function wireSlackAgentBots() {
+      const list = body.querySelector('#sl-agent-bots-list');
+      const msgEl = body.querySelector('#sl-msg');
+      if (!list) return;
+      const doPost = async (path, payload, okText) => {
+        try {
+          const r = await Harness.api.post(path, payload || {});
+          const j = r.j || {};
+          if (!r.ok || j.error) { sfx('bad'); setMsg(msgEl, '✕ ' + (j.error || ('HTTP ' + r.status)), ''); }
+          else { sfx('click'); if (okText) setMsg(msgEl, okText, 'info'); }
+        } catch (_) { sfx('bad'); setMsg(msgEl, '✕ could not reach the sidecar', ''); }
+        refreshAll();
+      };
+      list.addEventListener('click', ev => {
+        const button = ev.target && ev.target.closest ? ev.target.closest('button[data-act]') : null;
+        if (!button) return;
+        const botId = button.dataset.bot, action = button.dataset.act;
+        if (!botId) return;
+        const base = '/api/channels/slack/bots/' + encodeURIComponent(botId);
+        if (action === 'resume') doPost(base + '/connect', {}, 'Slack bot reconnect requested; status will update after identity verification.');
+        else if (action === 'off') doPost(base + '/disconnect', {}, 'Slack bot disconnected — identity and token kept.');
+        else if (action === 'pair') (async () => {
+          try {
+            const r = await Harness.api.post(base + '/owner/pair', {});
+            const j = r.j || {};
+            if (!r.ok || j.error || !j.code) { sfx('bad'); setMsg(msgEl, 'could not issue pairing code: ' + (j.error || ('HTTP ' + r.status)), ''); }
+            else { sfx('click'); setMsg(msgEl, 'DM this Slack bot from your own account: pair ' + j.code + ' (expires in 10 minutes).', 'info'); }
+          } catch (_) { sfx('bad'); setMsg(msgEl, '✕ could not reach the sidecar', ''); }
+          refreshAll();
+        })();
+        else if (action === 'revokeOwner') armed('slack-bot-owner-' + botId, button, 'UNPAIR', 'CONFIRM UNPAIR',
+          () => doPost(base + '/owner/revoke', {}, 'Slack bot owner revoked locally.'));
+        else if (action === 'forget') armed('slack-bot-forget-' + botId, button, '⌫', '⌫ SURE?', async () => {
+          try {
+            let kcCleared = true;
+            if (Harness.storeChannelToken && Harness.isDesktop && Harness.isDesktop())
+              kcCleared = await Promise.resolve(Harness.storeChannelToken('slack:' + botId, '')).then(ok => ok !== false).catch(() => false);
+            const r = await Harness.api.post(base + '/disconnect', { purge: true });
+            const j = r.j || {};
+            if (!r.ok || j.error || !j.purged) { sfx('bad'); setMsg(msgEl, '✕ ' + (j.error || ('HTTP ' + r.status)), ''); }
+            else if (!kcCleared) { sfx('bad'); setMsg(msgEl, '⚠ bot record removed, but the OS keychain token could not be deleted.', ''); }
+            else { sfx('click'); setMsg(msgEl, 'Slack bot identity forgotten; its saved token was purged.', 'info'); }
           } catch (_) { sfx('bad'); setMsg(msgEl, '✕ could not reach the sidecar', ''); }
           refreshAll();
         });

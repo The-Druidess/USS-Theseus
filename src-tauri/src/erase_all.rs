@@ -201,6 +201,28 @@ pub fn telegram_bot_ids(workspaces: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Confirmed Slack app identities whose keychain tokens must be erased with station data.
+pub fn slack_bot_ids(workspaces: &Path) -> Vec<String> {
+    let file = workspaces.join("channels").join("secrets.json");
+    let Some(json) = fs::read_to_string(file)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    else {
+        return Vec::new();
+    };
+    json.get("slackBots")
+        .and_then(|v| v.as_object())
+        .map(|bots| {
+            bots.keys()
+                .filter(|id| id.len() >= 2 && id.len() <= 21 && id.starts_with('B')
+                    && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+                .take(200)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Provider ids whose keys/pools the desktop may have stored (credentials::normalize_provider's outputs).
 pub const PROVIDER_IDS: [&str; 18] = [
     "openrouter",
@@ -240,6 +262,9 @@ pub fn keychain_accounts(channels: &[&str], telegram_bots: &[String]) -> Vec<Str
     }
     for bot in telegram_bots {
         out.push(format!("channel:telegram:{bot}"));
+    }
+    for bot in slack_bot_ids(workspaces) {
+        out.push(format!("channel:slack:{bot}"));
     }
     out.push("credits:device".to_string());
     out.push("connectors:encryption:v1".to_string());

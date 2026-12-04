@@ -122,6 +122,47 @@ async function run() {
     A.eq(store.recs.get('555').agentId, 'codex', 'the fallback save did NOT clobber the /talk binding');
   }
 
+  // ---- S2. each Slack app is immutable to its assigned agent, even with a stale chat binding ----
+  {
+    const store = fakeStore(); const sends = []; let lastRun = null; const rr = fakeRoster();
+    store.recs.set('555', { agentId: 'codex', channel: 'slack' });
+    store.pushInbox = () => ({});
+    store.removeInbox = () => true;
+    store.loadInbox = () => [];
+    store.completeSlackInbox = () => true;
+    store.assertSlackInboxSafe = () => true;
+    store.assertSlackChatMapSafe = () => true;
+    const outbox = new Map(); let outboxId = 0;
+    store.pushOutbox = entry => { const item = Object.assign({ id: 'out-' + (++outboxId) }, entry); outbox.set(item.id, item); return item; };
+    store.pauseOutbox = id => { if (!outbox.has(id)) throw new Error('missing outbox'); };
+    store.resumeOutbox = id => { if (!outbox.has(id)) throw new Error('missing outbox'); };
+    store.removeOutbox = id => outbox.delete(id);
+    store.loadOutbox = () => [...outbox.values()];
+    store.assertSlackOutboxSafe = () => true;
+    const runOnce = async (o) => {
+      lastRun = o;
+      o.emit('agent.run.start', { runId: o.runId });
+      o.emit('agent.token', { delta: 'hi' });
+      o.emit('agent.run.end', { reason: 'done' });
+    };
+    const hub = makeChannelHub({
+      channel: 'slack', fixedAgentId: 'ultron', isOwner: () => true,
+      runOnce, store, send: (c, t) => { sends.push(t); return Promise.resolve({ ok: true }); },
+      secrets: () => ({ key: 'k', model: 'm', agentId: 'codex' }), classify: () => false, newId: idGen(),
+      roster: () => rr.list(), authorizeSlackAgent: () => ({ ok: true })
+    });
+    const slackDm = text => Object.assign(dm(text), { channel: 'slack' });
+    await hub.onInbound(slackDm('/agents'));
+    A.ok(/Ultron/.test(sends[0]) && !/Codex/.test(sends[0]), 'a Slack app lists only its assigned agent');
+    await hub.onInbound(slackDm('/talk Codex'));
+    A.ok(/permanently assigned to Ultron/.test(sends[1]), '/talk cannot rebind the Slack app');
+    A.eq(store.recs.get('555').agentId, 'codex', 'refused /talk does not modify the stale chat binding');
+    await hub.onInbound(slackDm('hello'));
+    A.eq(lastRun.agentId, 'ultron', 'fixed Slack identity overrides both the saved chat and connection fallback');
+    A.eq(store.recs.get('555').agentId, 'ultron', 'normal Slack traffic repairs its chat record to the fixed identity');
+    hub.close();
+  }
+
   // ---- T. /talk unknown + ambiguous names ----
   {
     const store = fakeStore(); const sends = []; const rr = fakeRoster();

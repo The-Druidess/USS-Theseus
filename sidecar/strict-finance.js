@@ -258,7 +258,7 @@ function makeStrictFinance(opts) {
     const url = new URL(String(input));
     const method = String(init && init.method || 'GET').toUpperCase();
     if (url.origin !== 'https://slack.com' || url.username || url.password || url.search || url.hash
-        || method !== 'POST' || !['/api/apps.connections.open', '/api/chat.postMessage'].includes(url.pathname))
+        || method !== 'POST' || !['/api/apps.connections.open', '/api/auth.test', '/api/chat.postMessage'].includes(url.pathname))
       throw refusal('Slack request is outside the approved boundary.');
     assertSlackAuthorized(url.pathname);
     const response = await fetchImpl(input, { ...init, redirect: 'manual' });
@@ -272,9 +272,12 @@ function makeStrictFinance(opts) {
     if (method === 'POST' && ['/api/connectors/oauth/cancel', '/api/spotify/disconnect', '/api/browser/view/close'].includes(url.pathname)) return null;
     if (method === 'POST' && /^\/api\/routing\/steptest\/[A-Za-z0-9_-]{1,80}\/stop$/.test(url.pathname)) return null;
     if (method === 'POST' && /^\/api\/channels\/(?:telegram|discord|slack|matrix|signal)\/disconnect$/.test(url.pathname)) return null;
+    if (method === 'POST' && /^\/api\/channels\/slack\/bots\/[A-Z0-9]{2,21}\/disconnect$/.test(url.pathname)) return null;
+    if (method === 'POST' && /^\/api\/channels\/slack\/bots\/[A-Z0-9]{2,21}\/owner\/revoke$/.test(url.pathname)) return null;
     if (method === 'POST' && /^\/api\/channels\/telegram\/bots\/\d+\/disconnect$/.test(url.pathname)) return null;
     if (method === 'POST' && url.pathname === '/api/channels/handoff') return null;
-    if (method === 'POST' && ['/api/channels/slack/connect', '/api/channels/slack/owner/pair'].includes(url.pathname)) {
+    if (method === 'POST' && ['/api/channels/slack/connect', '/api/channels/slack/owner/pair', '/api/channels/slack/bots/connect'].includes(url.pathname)
+        || (method === 'POST' && /^\/api\/channels\/slack\/bots\/[A-Z0-9]{2,21}\/(?:connect|owner\/pair)$/.test(url.pathname))) {
       try { assertSlackAuthorized('route:' + url.pathname); }
       catch (error) { return error.message; }
       return null;

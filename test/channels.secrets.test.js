@@ -90,6 +90,28 @@ const root = path.resolve(__dirname, '..');
   A.eq(rotated.telegramBots['101'].token, 'BOT:new', 'an old keychain value cannot falsely prove a rotated token durable');
 }
 
+// ---- B3. Agent-bound Slack apps use the confirmed Slack bot id as their isolated keychain identity ----
+{
+  const secrets = {
+    slackBots: {
+      B123ABC: { token: 'xoxb-1 xapp-1', key: 'sk-1', agentId: 'q' },
+      B456DEF: { token: 'xoxb-2 xapp-2', key: 'sk-2', agentId: 'agent' }
+    }
+  };
+  const out = S.stripTokens(secrets, id => id === 'slack:B123ABC');
+  A.ok(!('token' in out.slackBots.B123ABC), 'nested durable Slack token pair is stripped');
+  A.eq(out.slackBots.B456DEF.token, 'xoxb-2 xapp-2', 'nested non-durable Slack token pair keeps its last copy');
+  A.ok(!('key' in out.slackBots.B123ABC) && !('key' in out.slackBots.B456DEF), 'nested provider keys are always stripped');
+  A.eq(S.slackBotSecretId('B123ABC'), 'slack:B123ABC', 'confirmed Slack bot id maps to its own keychain namespace');
+  A.eq(S.slackBotSecretId('../B123ABC'), '', 'malformed Slack bot id cannot enter the keychain namespace');
+  A.eq(S.slackBotSecretId('B'), '', 'incomplete Slack bot id is rejected');
+
+  const migrated = S.migratePlaintext(secrets, { keychainMode: true, hasChannelToken: id => id === 'slack:B123ABC' });
+  A.ok(!('token' in migrated.config.slackBots.B123ABC), 'nested Slack migration strips a read-back-proven token pair');
+  A.eq(migrated.config.slackBots.B456DEF.token, 'xoxb-2 xapp-2', 'nested Slack migration preserves an unproven token pair');
+  A.eq(migrated.imports.map(item => item.id).sort(), ['slack:B123ABC', 'slack:B456DEF'], 'nested Slack tokens use per-bot keychain IDs');
+}
+
 // ---- D. migratePlaintext: desktop mode WITHOUT keychain proof KEEPS the token (never destroys the last copy) ----
 //   Andrew's invariant: never remove the last copy of a secret without proof another durable home holds it. When
 //   hasChannelToken(id) is false the keychain provably does NOT have the token, so the plaintext copy is the only

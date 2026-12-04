@@ -2,17 +2,23 @@
 const assert = require('node:assert/strict');
 const { authorizeSlackAgent } = require('../sidecar/channels/slack-clearance.js');
 
-const hierarchy = 'Q - Level 0\nCommander - Level 1\nChief Engineer - Level 2';
+const hierarchy = 'Q - Level 0\nCommander - Level 1\nChief Engineer - Level 2\nFirst Officer - Level 3\nChief Ops Officer - Level 4';
 const agents = [
+  { id: 'q', name: 'Q' },
   { id: 'agent', name: 'COMMANDER' },
   { id: 'engineer', name: 'CHIEF ENGINEER' },
+  { id: 'officer', name: 'FIRST OFFICER' },
+  { id: 'ops', name: 'CHIEF OPS OFFICER' },
   { id: 'worker', name: 'RESEARCHER 2' },
   { id: 'manager', name: 'F2 ETSY MANAGER' }
 ];
 const doc = { qTerminal: { hierarchy }, agents };
 const roster = new Map(agents.map(a => [a.id, { name: a.name }]));
+assert.equal(authorizeSlackAgent(doc, roster, 'q').level, 0, 'level 0 agents with a unique verified roster role are allowed');
 assert.equal(authorizeSlackAgent(doc, roster, 'agent').level, 1);
 assert.equal(authorizeSlackAgent(doc, roster, 'engineer').level, 2);
+assert.equal(authorizeSlackAgent(doc, roster, 'officer').level, 3);
+assert.equal(authorizeSlackAgent(doc, roster, 'ops').level, 4);
 for (const id of ['worker', 'manager', 'unknown', '']) {
   assert.equal(authorizeSlackAgent(doc, roster, id).ok, false, 'unlisted identities are denied');
 }
