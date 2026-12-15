@@ -1,7 +1,7 @@
 /* node test/station-control.test.js — station.settings / station.control / station.power (the lead changes the station
    for the Commander, 2026-10-02). Driven against a stub bridge and a stub route table. What these tools OWN:
-     • the split: an escalation (wider access or spending) is refused by station.control and only station.power does it;
-       station.power refuses a non-escalation, and refuses ANY call on a run nobody is watching;
+     • the split: an access escalation is refused by station.control and only station.power does it;
+       budget changes are proposals, and unattended runs cannot submit them;
      • the walls: the autonomy dial is written with resumeHalt:false; the scheduler is never switched under an E-STOP;
        a deliverable keep never forwards a destination path; a model on an unconnected provider is refused;
      • every route action calls exactly its button's route, method and body; every page action rides station.control;
@@ -55,19 +55,23 @@ A.ok(/unknown station change/.test(cardFor({ action: 'nope' })), 'an unknown act
   A.ok(refused(r), 'an agent onto this computer is an escalation');
   r = await t.controlTool.run({ action: 'agent.reach', args: { agent: 'NOVA', reach: 'safe-cell' } });
   A.ok(!refused(r), 'narrowing an agent\'s reach is ordinary');
-  r = await t.controlTool.run({ action: 'budget.set', args: { perDay: 5 } });
-  A.ok(refused(r), 'spending limits are always station.power');
+  const proposal = { scope: 'perDay', amountUsd: 75, task: 'finish migration', reason: 'remaining provider calls' };
+  r = await t.controlTool.run({ action: 'budget.set', args: proposal });
+  A.ok(!refused(r), 'a watched station.control call can create a budget proposal');
+  A.eq(s.routes[s.routes.length - 1].url, '/api/budget/request', 'a proposal does not write the cap endpoint');
+  A.ok(refused(await t.powerTool.run({ action: 'budget.set', args: proposal })), 'station.power cannot apply a budget proposal');
 }
 
 // ---- an unattended run never escalates ----
 {
   const s = stubs();
   const t = make(s, { surface: 'autonomous' });
-  const r = await t.powerTool.run({ action: 'budget.set', args: { perDay: 50 } });
-  A.ok(refused(r) && /unattended/.test(r.content), 'a routine/night-shift run cannot raise caps');
+  const proposal = { scope: 'perDay', amountUsd: 75, task: 'finish migration', reason: 'remaining provider calls' };
+  const r = await t.controlTool.run({ action: 'budget.set', args: proposal });
+  A.ok(refused(r) && /unattended/.test(r.content), 'an unattended run cannot submit budget proposals');
   A.eq(s.routes.length, 0, 'nothing was called on the unattended run');
   const owner = make(stubs(), { surface: 'autonomous', ownerTrusted: true });
-  A.ok(!refused(await owner.powerTool.run({ action: 'budget.set', args: { perDay: 50 } })), 'the Commander\'s own paired chat counts as watched');
+  A.ok(!refused(await owner.controlTool.run({ action: 'budget.set', args: proposal })), 'the Commander\'s own paired chat counts as watched');
   const ord = await t.controlTool.run({ action: 'session.pin', args: { session: 'x' } });
   A.ok(!refused(ord), 'ordinary changes still work unattended (their consent gate decides)');
 }
@@ -127,7 +131,8 @@ A.ok(/unknown station change/.test(cardFor({ action: 'nope' })), 'an unknown act
     ['control', 'app.rename', { id: 'a1', name: 'Tracker' }, 'POST', '/api/apps/rename', { id: 'a1', name: 'Tracker' }],
     ['control', 'project.untrust', { root: 'C:\\p' }, 'POST', '/api/permissions/revoke', { key: 'path:C:\\p' }],
     ['control', 'nightshift.avoid', { ref: 'C:\\p', allow: true }, 'DELETE', '/api/nightshift/avoid?ref=C%3A%5Cp', undefined],
-    ['power', 'budget.set', { perDay: 10, global: null, junk: 1 }, 'POST', '/api/budget/caps', { perDay: 10, global: null }],
+    ['control', 'budget.set', { scope: 'perDay', amountUsd: 75, task: 'finish migration', reason: 'remaining provider calls' }, 'POST', '/api/budget/request',
+      { scope: 'perDay', amountUsd: 75, task: 'finish migration', reason: 'remaining provider calls' }],
     ['power', 'project.trust', { path: 'C:\\p' }, 'POST', '/api/projects/bless', { path: 'C:\\p' }],
     ['power', 'key.unattended', { id: 'k1', on: true }, 'POST', '/api/servicekeys/autonomy', { id: 'k1', autonomous: true }]
   ];
@@ -171,7 +176,9 @@ A.ok(/unknown station change/.test(cardFor({ action: 'nope' })), 'an unknown act
   r = await t.settingsTool.run({ section: 'memory', agent: 'NOVA' });
   A.ok(s.routes.some(x => x.url === '/api/memory/records?agent=NOVA'), 'memory reads that agent\'s records');
   r = await t.settingsTool.run({ section: 'actions' });
-  A.ok(/budget\.set .*\[station\.power\]/.test(r.content) && /agent\.approval .*\[station\.power when it widens access\]/.test(r.content) && /lifting an E-STOP/.test(r.content), 'the catalog marks escalations and names the walls');
+  A.ok(/budget\.set \{scope, amountUsd, task, reason\} — propose a new total cap; this does not change limits/.test(r.content)
+    && /agent\.approval \{agent, mode: ask\|full\}  \[station\.power when it widens access\]/.test(r.content)
+    && /lifting an E-STOP/.test(r.content), 'the catalog marks escalations and names the walls');
   A.ok(t.settingsTool.requiresConsent === false && t.controlTool.requiresConsent === true && t.powerTool.requiresConsent === true, 'reads are free, changes ask');
   A.ok(t.controlTool.consentKey !== t.powerTool.consentKey, 'control and power are separate consent classes');
   A.ok(t.controlTool.taintLocked && t.powerTool.taintLocked, 'both lock once the run read untrusted content');

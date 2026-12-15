@@ -31,6 +31,8 @@ class FakeWS {
     const ev = (over) => Object.assign({ type: 'message', channel: 'D123', channel_type: 'im', user: 'U1', text: 'hi', ts: '1.2' }, over);
     A.eq(normalize(ev({})).message, { chatId: 'D123', chatType: 'dm', userId: 'U1', userName: 'U1', text: 'hi', messageId: '1.2' }, 'an IM normalizes to a dm InboundMessage');
     A.eq(normalize(ev({ channel_type: 'channel', channel: 'C9' })).message.chatType, 'group', 'a channel message is group (allowlist-gated)');
+    A.eq(normalize(ev({ channel_type: 'channel', channel: 'C9', forwarding_metadata: { source: 'C8' } })).message.forwarded, true, 'forwarding metadata remains third-party provenance');
+    A.eq(normalize(ev({ channel_type: 'channel', channel: 'C9', thread_ts: '1.1' })).message.threadId, '1.1', 'Slack thread replies retain their thread identity');
     A.eq(normalize(ev({ bot_id: 'B1' })), null, 'a bot message (incl. our own echo) delivers nothing');
     A.eq(normalize(ev({ subtype: 'message_changed' })), null, 'an edited/system message delivers nothing');
     A.eq(normalize({ type: 'reaction_added' }), null, 'a non-message event delivers nothing');

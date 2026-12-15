@@ -17,6 +17,7 @@
     '<label class="q-label">DIRECTIVE TITLE<input class="q-input" data-q-title="' + esc(key) +
     '" maxlength="200" value="' + esc(draft ? draft.title : Q.title(key)) + '" placeholder="A-01 Title text"></label>';
   const actions = key => '<div class="q-actions">' +
+    '<button type="button" class="bb sm" data-q-action="save-draft" data-q-key="' + esc(key) + '">SAVE DRAFT</button>' +
     ['submit', 'expedite', 'cancel'].map(action => '<button type="button" class="bb sm" data-q-action="' + action +
       '" data-q-key="' + esc(key) + '">' + action.toUpperCase() + '</button>').join('') + '</div>' +
     '<button type="button" class="bb sm" data-q-action="review" data-q-key="' + esc(key) + '" hidden>CONFIRM COMMS REVIEW</button>';
@@ -31,14 +32,12 @@
     actions(key) +
     '<p class="q-help" data-q-draft-status>' + draftStatus(Q, draft) + '</p>' +
     (draft.title === 'F-00 Financial Authority Directive'
-      ? '<button type="button" class="bb sm" data-q-action="activate-finance" data-q-key="' + esc(key) + '">ACTIVATE F-00 NOW</button>' +
-        '<p class="q-help" data-q-active-status>Activation applies the saved text to new agent runs; the existing finance guard remains in force. No automatic dispatch occurs.</p>'
+      ? '<p class="q-help" data-q-active-status>F-00 must be submitted or expedited through Q deployment; activation requires COMMS review and Slack owner approval.</p>'
       : '') + '</section>';
   let selectedId = '';
 
   function buildQ(body, mode) {
     const mail = mode === 'mail';
-    let activationRevision = 0;
     if (mail) globalThis.QTerminalView = { refresh: () => { if (body.isConnected) { selectedId = ''; buildQ(body, mode); } } };
     const Q = store();
     if (!Q) { body.innerHTML = '<p class="dim">Q terminal storage is unavailable.</p>'; return; }
@@ -139,35 +138,6 @@
     if (!mail && typeof fetch === 'function' && body.querySelectorAll) {
       syncStatus().catch(error => H.notify('Q deployment status unavailable: ' + error.message, 'warn'));
     }
-    if (!mail && typeof fetch === 'function') {
-      const buttons = Array.from(body.querySelectorAll('[data-q-action="activate-finance"]'));
-      if (buttons.length) {
-        const revision = activationRevision;
-        fetch('/api/finance/directive', { cache: 'no-store' }).then(async response => {
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || 'Could not read the active finance directive.');
-          if (revision !== activationRevision) return;
-          for (const button of buttons) {
-            const status = button.closest('.q-settings').querySelector('[data-q-active-status]');
-            const draft = savedDrafts[button.dataset.qKey];
-            if (!body.isConnected || !status.isConnected) continue;
-            if (result.active && result.active.title === draft.title && result.active.text === draft.text) {
-              status.textContent = 'F-00 is active for new agent runs. The finance guard remains in force; this control does not queue an announcement.';
-            } else if (result.active) {
-              status.textContent = 'A different F-00 version is active; this draft is not active. The finance guard remains in force.';
-            } else {
-              status.textContent = 'F-00 is not active. The finance guard remains in force.';
-            }
-          }
-        }).catch(error => {
-          if (revision !== activationRevision) return;
-          for (const button of buttons) {
-            const status = button.closest('.q-settings').querySelector('[data-q-active-status]');
-            if (body.isConnected && status.isConnected) status.textContent = 'F-00 status unavailable: ' + (error.message || String(error));
-          }
-        });
-      }
-    }
     body.onclick = async event => {
       const select = event.target.closest('[data-q-select]');
       if (select) { selectedId = select.dataset.qSelect; buildQ(body, mode); return; }
@@ -176,7 +146,7 @@
       const action = button.dataset.qAction;
       const selectedNow = Q.messages().find(row => row.id === selectedId);
       try {
-        if (action === 'submit' || action === 'expedite') {
+        if (action === 'save-draft' || action === 'submit' || action === 'expedite') {
           if (!event.isTrusted) throw new Error('Use the directive editor controls.');
           const section = button.closest('.q-settings');
           const input = section.querySelector('[data-q-title]');
@@ -193,6 +163,15 @@
           } else if (result.draft.title) section.querySelector('h4').textContent = result.draft.title;
           button.disabled = true;
           try {
+            if (action === 'save-draft') {
+              if (typeof CloudSave === 'undefined' || !CloudSave.flushForUpdate ||
+                  !(await CloudSave.flushForUpdate()).ok) {
+                throw new Error('Draft saved locally, but durable station synchronization failed.');
+              }
+              targetSection.querySelector('[data-q-draft-status]').textContent = draftStatus(Q, result.draft);
+              H.notify('Directive draft saved; it is not active.', 'gold');
+              return;
+            }
             if (typeof App === 'undefined' || !App.agents || !App.configSynced ||
                 typeof CloudSave === 'undefined' || !CloudSave.flushForUpdate) throw new Error('Durable station synchronization is unavailable.');
             const officers = App.agents().filter(agent => agent && agent.id !== 'agent' &&
@@ -258,30 +237,6 @@
             await syncStatus();
             H.notify('Pending directive deployment cancelled.', 'gold');
           }
-        } else if (action === 'activate-finance') {
-          if (!event.isTrusted) throw new Error('Use the F-00 activation control.');
-          const section = button.closest('.q-settings');
-          const draft = Q.drafts()[button.dataset.qKey];
-          if (!draft || section.querySelector('[data-q-title]').value !== draft.title ||
-              section.querySelector('[data-q-editor]').value !== draft.text) {
-            throw new Error('Save the current F-00 text before activation.');
-          }
-          activationRevision++;
-          button.disabled = true;
-          try {
-            const response = await fetch('/api/finance/directive', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ confirm: true, title: draft.title, text: draft.text })
-            });
-            const result = await response.json();
-            if (!response.ok || !result.ok || !result.active ||
-                result.active.title !== draft.title || result.active.text !== draft.text) {
-              throw new Error(result.error || 'F-00 activation could not be verified.');
-            }
-            section.querySelector('[data-q-active-status]').textContent =
-              'F-00 is active for new agent runs. The finance guard remains in force; this control does not queue an announcement.';
-            H.notify('F-00 activated for new agent runs; no dispatch was sent.', 'gold');
-          } finally { button.disabled = false; }
         } else if (action === 'open-dispatch') {
           StationUI.openTerm('bridge-dispatch');
         } else if (action === 'add-command') {

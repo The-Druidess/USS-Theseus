@@ -10702,16 +10702,22 @@ const World = (() => {
       const why = p.detail ? ' — ' + String(p.detail) : '';
       hudNote((state === 'error' ? '⚠ ' + name + ' connection needs attention' : '⚠ ' + name + ' connection down') + why, 'bad', { key: toastKey, kind: 'alert', go: { term: 'messaging' } });
     });
-    // G0.5 BUDGET MADE VISIBLE: budget.threshold was alarm-audio only. The payload is the frozen
-    // { scope: run|day|global, usd, cap } triple (sidecar/budget.js, one emit per scope+band crossing
+    // G0.5 BUDGET MADE VISIBLE: budget.threshold was alarm-audio only. The payload carries
+    // scope, usd and cap (sidecar/budget.js, one emit per scope+band crossing
     // per run) — the band isn't carried, so derive it from the numbers: at/over cap = stopped.
     U.bus.on('budget.threshold', p => {
       if (!p || !isFinite(+p.usd) || !isFinite(+p.cap) || +p.cap <= 0) return;
       const usd = +p.usd, cap = +p.cap;
-      const scopeWord = p.scope === 'run' ? 'this run' : (p.scope === 'day' ? 'today' : 'the global pool');
+      const scopeWord = p.scope === 'run' ? 'this run'
+        : p.scope === 'agent' ? (p.agentId ? 'agent ' + p.agentId : 'this agent')
+        : p.scope === 'day' ? 'today'
+        : p.scope === 'week' ? 'this week'
+        : p.scope === 'month' ? 'this month'
+        : 'the global pool';
       const money = v => U.usd(v);
-      if (usd >= cap) hudNote('⛔ budget cap hit for ' + scopeWord + ' — ' + money(usd) + ' of ' + money(cap), 'warn', { kind: 'alert', key: 'budget:' + p.scope, go: { term: 'settings', section: 'budget' } });
-      else hudNote('⚠ budget warning for ' + scopeWord + ' — ' + money(usd) + ' of ' + money(cap) + ' (' + Math.round(usd / cap * 100) + '%)', 'warn', { kind: 'alert', key: 'budget:' + p.scope, go: { term: 'settings', section: 'budget' } });
+      const key = 'budget:' + p.scope + (p.scope === 'agent' && p.agentId ? ':' + p.agentId : '');
+      if (usd >= cap) hudNote('⛔ budget cap hit for ' + scopeWord + ' — ' + money(usd) + ' of ' + money(cap), 'warn', { kind: 'alert', key, go: { term: 'settings', section: 'budget' } });
+      else hudNote('⚠ budget warning for ' + scopeWord + ' — ' + money(usd) + ' of ' + money(cap) + ' (' + Math.round(usd / cap * 100) + '%)', 'warn', { kind: 'alert', key, go: { term: 'settings', section: 'budget' } });
     });
     // LOW CREDITS MADE VISIBLE (2026-07-25): the balance the user BOUGHT is running out. Distinct from
     // budget.threshold above — that is spend against a cap they set; this is money running down. Fired once

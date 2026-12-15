@@ -15,7 +15,7 @@ async function journey() {
     let raw = ''; req.on('data',d=>raw+=d); req.on('end',()=> {
       if (!req.url.includes('/chat/completions')) {
         res.writeHead(200,{'Content-Type':'application/json'});
-        return res.end(JSON.stringify({data:[{id:'memory-fixture',context_length:32000,supported_parameters:['tools','tool_choice']}]}));
+        return res.end(JSON.stringify({data:[{id:'memory-fixture',context_length:32000,pricing:{prompt:'0.000001',completion:'0.000005'},supported_parameters:['tools','tool_choice']}]}));
       }
       const body = JSON.parse(raw), messages = body.messages || [];
       const auxiliary = /agent reflecting right after/.test(String(messages[0]?.content));

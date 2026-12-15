@@ -1109,6 +1109,9 @@ const StationCommands = (() => {
         args = command.args;
         verb = 'station.manage_task';
       }
+      if (verb === 'station.manage_task' && args && args.action === 'remove' && !claimToken) {
+        throw new Error('task removal requires Q approval for the exact task');
+      }
       const fn = VERBS[String(verb || '')];
       if (!fn) throw new Error('unknown station verb: ' + verb);
       out = { id, ok: true, result: await fn(args || {}) };

@@ -71,10 +71,11 @@ for (const url of ['/api/tts', '/api/realtime/session', '/api/plugins/run', '/ap
 assert.match(guard.routeRefusal('POST', '/api/connectors'), /Strict finance/,
   'adding PixelLab must not bypass financial admission during connector initialization');
 denied(() => guard.assertTool({ name: 'mcp.pixellab.create_character', args: {} }, { provenance: 'connector' }));
-for (const url of ['/api/run', '/api/cancel', '/api/station/ack', '/api/save', '/api/budget/caps', '/api/halt']) {
+for (const url of ['/api/run', '/api/cancel', '/api/station/ack', '/api/save', '/api/budget/caps',
+  '/api/budget/request', '/api/budget/request/review', '/api/halt']) {
   assert.equal(guard.routeRefusal('POST', url), null);
 }
-for (const url of ['/api/lifecycle/quit', '/api/subagents/interrupt']) {
+for (const url of ['/api/lifecycle/quit', '/api/subagents/interrupt', '/api/routing/sample/stop']) {
   assert.equal(guard.routeRefusal('POST', url), null);
   assert.equal(corrupt.routeRefusal('POST', url), null, 'shutdown remains available with a corrupt finance policy');
 }
@@ -97,6 +98,10 @@ for (const args of [
   guard.assertTool({ name: 'station.control', args }, { provenance: 'host' });
   corrupt.assertTool({ name: 'station.control', args }, { provenance: 'host' });
 }
+guard.assertTool({ name: 'station.control', args: { action: 'budget.set', args: {
+  scope: 'perDay', amountUsd: 75, task: 'finish migration', reason: 'remaining provider calls'
+} } }, { provenance: 'host' });
+denied(() => guard.assertTool({ name: 'station.control', args: { action: 'budget.set', args: { perDay: 75 } } }, { provenance: 'host' }));
 for (const args of [
   { action: 'channel.disconnect', args: { channel: 'slack', forget: true } },
   { action: 'channel.disconnect', channel: 'slack', forget: 'on' },
@@ -156,16 +161,22 @@ corrupt.assertAutonomyStandDown(wait, posture, true);
 off.assertAutonomyStandDown({}, posture, true);
 assert.equal(guard.routeRefusal('POST', '/api/quests/mint'), null, 'local quest creation is admitted');
 assert.equal(guard.routeRefusal('POST', '/api/quests/notes'), null, 'local quest notes are admitted');
-assert.equal(guard.routeRefusal('POST', '/api/finance/directive'), null, 'explicit local finance directive activation is admitted');
+assert.equal(guard.routeRefusal('POST', '/api/quests/update'), null, 'quest progress and attest proposals are admitted');
+assert.equal(guard.routeRefusal('POST', '/api/quests/confirm'), null, 'Commander quest confirmation is admitted');
+assert.match(guard.routeRefusal('POST', '/api/finance/directive'), /Q deployment workflow/, 'direct F-00 activation is refused');
+assert.equal(guard.routeRefusal('POST', '/api/q/deployments'), null, 'the reviewed Q deployment workflow is admitted');
 assert.match(guard.routeRefusal('PUT', '/api/quests/notes'), /Strict finance/);
 assert.match(corrupt.routeRefusal('POST', '/api/quests/notes'), /policy storage/);
+assert.match(corrupt.routeRefusal('POST', '/api/quests/update'), /policy storage/);
+assert.match(corrupt.routeRefusal('POST', '/api/quests/confirm'), /policy storage/);
 assert.match(guard.routeRefusal('PUT', '/api/quests/mint'), /Strict finance/);
-assert.match(guard.routeRefusal('POST', '/api/quests/update'), /Strict finance/);
 assert.match(corrupt.routeRefusal('POST', '/api/quests/mint'), /policy storage/);
 assert.match(corrupt.routeRefusal('POST', '/api/finance/directive'), /policy storage/);
+assert.match(corrupt.routeRefusal('POST', '/api/q/deployments'), /policy storage/);
 const noAudit = makeStrictFinance({ read: () => config, onError() {}, audit: { record: () => false } });
 assert.throws(() => noAudit.assertSlackReviewAction('retry-reply'), /audit storage/, 'Slack review decisions fail closed when audit is unavailable');
-for (const url of ['/api/lifecycle/quit', '/api/subagents/interrupt', '/api/loops/control', '/api/cron/arm']) {
+for (const url of ['/api/halt', '/api/lifecycle/quit', '/api/subagents/interrupt', '/api/loops/control', '/api/cron/arm',
+  '/api/channels/slack/disconnect', '/api/routing/steptest/test-id/stop', '/api/routing/sample/stop']) {
   assert.equal(noAudit.routeRefusal('POST', url), null);
 }
 noAudit.assertLoopStop({ action: 'stop' });
@@ -174,9 +185,45 @@ noAudit.assertRoutinePause({ patch: { enabled: false } });
 noAudit.assertChannelDisconnect({});
 noAudit.assertRemoteStop({ on: false });
 noAudit.assertTool({ name: 'terminal.stop' }, { provenance: 'host' });
+{
+  const entries = [];
+  const audited = makeStrictFinance({ read: () => config, onError() {},
+    audit: { record: (...entry) => { entries.push(entry); return true; } } });
+  audited.assertTool({ name: 'treasury.status' }, { provenance: 'host' });
+  audited.assertTool({ name: 'terminal.stop' }, { provenance: 'host' });
+  audited.assertTool({ name: 'station.control', args: { action: 'estop.engage' } }, { provenance: 'host' });
+  audited.assertTool({ name: 'loop.manage', args: { action: 'pause' } }, { provenance: 'host' });
+  audited.assertTool({ name: 'routine.manage', args: { action: 'pause' } }, { provenance: 'host' });
+  assert.deepEqual(entries.map(entry => entry[2]), [
+    'treasury.status', 'terminal.stop', 'station.control:safety-stop', 'loop.manage:pause', 'routine.manage:pause'
+  ], 'status reads and safety decisions are audited');
+  for (const route of ['/api/halt', '/api/cancel', '/api/lifecycle/quit', '/api/channels/slack/disconnect',
+    '/api/routing/steptest/test-id/stop', '/api/routing/sample/stop', '/api/channels/slack/bots/B123ABC/owner/revoke']) {
+    assert.equal(audited.routeRefusal('POST', route), null);
+  }
+  assert.deepEqual(entries.filter(entry => entry[1] === 'route').map(entry => entry[2]), [
+    'POST /api/halt', 'POST /api/cancel', 'POST /api/lifecycle/quit',
+    'POST /api/channels/slack/disconnect', 'POST /api/routing/steptest/[id]/stop',
+    'POST /api/routing/sample/stop', 'POST /api/channels/slack/bots/[id]/owner/revoke'
+  ], 'safety route decisions are identifiable without storing dynamic identifiers');
+  const errors = [];
+  const throwingAudit = makeStrictFinance({ read: () => config, onError: error => errors.push(error.message),
+    audit: { record: () => { throw new Error('audit failed'); } } });
+  throwingAudit.assertTool({ name: 'treasury.status' }, { provenance: 'host' });
+  throwingAudit.assertTool({ name: 'terminal.stop' }, { provenance: 'host' });
+  throwingAudit.assertLoopStop({ action: 'stop' });
+  assert.equal(throwingAudit.routeRefusal('POST', '/api/halt'), null, 'a throwing audit must not block E-STOP');
+  assert.equal(throwingAudit.routeRefusal('POST', '/api/channels/slack/disconnect'), null, 'a throwing audit must not block disconnect');
+  assert.equal(throwingAudit.routeRefusal('POST', '/api/routing/sample/stop'), null, 'a throwing audit must not block sample stop');
+  assert.deepEqual(errors, ['audit failed', 'audit failed', 'audit failed', 'audit failed', 'audit failed', 'audit failed'],
+    'audit errors are reported without blocking status or safety stops');
+}
 assert.match(noAudit.routeRefusal('POST', '/api/quests/mint'), /audit storage/);
 assert.match(noAudit.routeRefusal('POST', '/api/quests/notes'), /audit storage/);
-assert.match(noAudit.routeRefusal('POST', '/api/finance/directive'), /audit storage/);
+assert.match(noAudit.routeRefusal('POST', '/api/quests/update'), /audit storage/);
+assert.match(noAudit.routeRefusal('POST', '/api/quests/confirm'), /audit storage/);
+assert.match(noAudit.routeRefusal('POST', '/api/finance/directive'), /Strict finance/);
+assert.match(noAudit.routeRefusal('POST', '/api/q/deployments'), /audit storage/);
 denied(() => guard.assertTool({ name: 'quest.update', args: {} }, { provenance: 'host' }));
 assert.doesNotThrow(() => guard.assertTool({ name: 'quest.update', args: { op: 'read', id: 'q:1' } }, { provenance: 'host' }));
 for (const op of ['mint', 'start', 'progress', 'attest_complete']) {

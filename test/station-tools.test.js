@@ -48,6 +48,10 @@ function stubBridge(impl) {
   A.eq(JSON.parse((await t.taskListTool.run({})).content).count, 1, 'task.list reads the real board projection');
   A.eq(JSON.parse((await t.taskCreateTool.run({ title: 'Fix check' })).content).durable, true, 'task.create returns the page durability receipt');
   A.eq(JSON.parse((await t.taskManageTool.run({ task: 'Fix check', action: 'move', lane: 'active' })).content).task.lane, 'active', 'task.manage returns the stored state');
+  const before = bridge.seen.length;
+  const removal = await t.taskManageTool.run({ task: 't1', action: 'remove' });
+  A.ok(/^REFUSED:/.test(removal.content), 'direct task removal without Q approval is refused');
+  A.eq(bridge.seen.length, before, 'unapproved direct removal never reaches the station');
 }
 
 // ---- ⛔ the honesty contract: every failure is an explicit REFUSED, never a soft nothing ----

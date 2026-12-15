@@ -14,7 +14,7 @@ function authorizeSlackAgent(doc, roster, agentId) {
       || String(matches[0].name).trim() !== String(live.name).trim()) return deny();
   const roleFor = a => a && a.id === 'agent' ? 'commander' : canonicalRole(a && a.name);
   const role = roleFor(matches[0]);
-  if (!role || (role === 'commander' && id !== 'agent')) return deny();
+  if (!role || role === 'commander-q' || (role === 'commander' && id !== 'agent')) return deny();
   if (agents.filter(a => roleFor(a) === role).length !== 1) return deny();
   const entry = parsed.entries.find(row => row.role === role);
   if (!entry || entry.level < 0 || entry.level > 4) return deny();

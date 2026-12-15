@@ -23,6 +23,10 @@ function makeGroupSessions(d) {
   const progress = new Map();
   let closed = false, sweeping = false;
   let ready;
+  const shipHalted = typeof d.isShipHalted === 'function' ? d.isShipHalted : () => false;
+  function requireRunningShip() {
+    if (shipHalted()) throw Object.assign(new Error('The station is stopped; explicitly resume before starting group work.'), { status: 409, code: 'SHIP_HALTED' });
+  }
   const stallMs = d.stallMs || 450000;
   const toolStallMs = d.toolStallMs || 1200000;
   function read() {
@@ -192,6 +196,7 @@ function makeGroupSessions(d) {
     if (!value) fail('Write a message');
     let abort = null, resumed = false;
     await update(id, g => {
+      requireRunningShip();
       if (g.deleting) fail('Session is being deleted', 409);
       if (g.messages.some(m => m.key === key)) return;
       const ids = recipients(g, b);
@@ -266,6 +271,7 @@ function makeGroupSessions(d) {
     const value = text(b.text, 12000).trim(); if (!value) fail('Write an answer');
     let q, changed = false;
     await update(id, g => {
+      requireRunningShip();
       q = (g.questions || []).find(x => x.id === b.questionId);
       if (!q) fail('Question not found', 404);
       if (q.state === 'answered') { if (q.answer !== value) fail('This question was already answered', 409); return; }
@@ -323,15 +329,18 @@ function makeGroupSessions(d) {
         for (const t of g.turns) if (ACTIVE.has(t.state)) { const ac = stopTurn(g, t, b.action === 'pause' ? '' : 'Stopped by you'); if (ac) abort = ac; else if (b.action === 'pause') t.reason = 'Paused'; }
         if (b.action === 'delete') { g.deleting = true; for (const t of g.turns) if (['queued', 'held'].includes(t.state)) t.state = 'stopped'; }
       } else if (b.action === 'resume') {
+        requireRunningShip();
         haltedGroups.delete(id);
         g.paused = false;
       } else if (b.action === 'continue') {
+        requireRunningShip();
         haltedGroups.delete(id);
         g.paused = false;
         for (const t of g.turns) if (t.state === 'held') { t.state = 'queued'; t.allowance = g.turns.filter(x => x.origin === t.origin && x.state !== 'queued' && x.state !== 'held').length; }
       } else if (b.action === 'stop' || b.action === 'retry') {
         const target = g.turns.find(t => t.id === b.turnId); if (!target) fail('Turn not found');
         if (b.action === 'retry') {
+          requireRunningShip();
           if (!['failed', 'interrupted', 'stopped'].includes(target.state)) fail('Only interrupted, failed or stopped work can be retried');
           if (!g.members.includes(target.agentId)) fail('Participant was removed');
           // Retry is an explicit request to restart work, including after boot/E-STOP paused it.
@@ -461,7 +470,7 @@ function makeGroupSessions(d) {
   async function pump(id) {
     for (;;) {
       let g = get(id);
-      if (closed || g.paused || g.deleting || haltedGroups.has(id) || (g.questions || []).some(q => q.state === 'pending')) return;
+      if (closed || shipHalted() || g.paused || g.deleting || haltedGroups.has(id) || (g.questions || []).some(q => q.state === 'pending')) return;
       let t = g.turns.find(x => x.state === 'queued');
       if (!t) return;
       const checkpoint = [...new Set(g.artifacts.map(a => a.hash))].sort().join('|') + ':' + (g.questions || []).filter(q => q.origin === t.origin && q.state === 'answered').length;
@@ -490,7 +499,7 @@ function makeGroupSessions(d) {
       let claimed = false;
       try { await update(id, state => {
         const current = state.turns.find(x => x.id === t.id);
-        if (state.paused || state.deleting || haltedGroups.has(id) || current.state !== 'queued') return;
+        if (shipHalted() || state.paused || state.deleting || haltedGroups.has(id) || current.state !== 'queued') return;
         Object.assign(current, { state: 'connecting', checkpoint, reason: '', runId, contextCutoff: ctx.cutoff, startedAt: d.now() }); claimed = true;
       }); }
       catch (e) { agentLeases.delete(t.agentId); controllers.delete(id); workingTurn.delete(id); throw e; }
@@ -508,6 +517,7 @@ function makeGroupSessions(d) {
         if (name === 'agent.run.start') chain = chain.then(() => update(id, state => { const turn = state.turns.find(x => x.id === t.id); if (turn.state !== 'stopping') turn.state = 'running'; }));
       };
       try {
+        if (shipHalted()) { ac.abort(); requireRunningShip(); }
         if (get(id).turns.find(x => x.id === t.id).state === 'stopping') ac.abort();
         const result = await d.execute({ g, t, ctx, runId, signal: ac.signal, emit, askCommander: async fields => { await chain; return ask(id, t.id, fields, ac.signal); }, tools: toolDefs(id, t.id, ac.signal),
           prompt: async (asked) => {
@@ -559,17 +569,17 @@ function makeGroupSessions(d) {
     }
   }
   function kick(id) {
-    if (closed || workers.has(id)) return;
+    if (closed || shipHalted() || workers.has(id)) return;
     let failed = false;
     const task = Promise.resolve().then(() => pump(id)).catch(e => { failed = true; d.log('group session ' + id + ': ' + e.message); }).finally(() => {
       workers.delete(id);
-      if (!closed && !failed) try { const g = get(id); if (!g.paused && !g.deleting && !haltedGroups.has(id) && !(g.questions || []).some(q => q.state === 'pending') && g.turns.some(t => t.state === 'queued')) kick(id); } catch (e) { if (e.status !== 404) failNote('group.worker.rearm', e); }
+      if (!closed && !failed && !shipHalted()) try { const g = get(id); if (!g.paused && !g.deleting && !haltedGroups.has(id) && !(g.questions || []).some(q => q.state === 'pending') && g.turns.some(t => t.state === 'queued')) kick(id); } catch (e) { if (e.status !== 404) failNote('group.worker.rearm', e); }
     });
     workers.set(id, task);
   }
   async function sweep() {
     await ready;
-    if (closed || sweeping) return;
+    if (closed || sweeping || shipHalted()) return;
     sweeping = true;
     try {
       for (const g of Object.values(read().groups)) {

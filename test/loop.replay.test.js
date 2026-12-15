@@ -248,6 +248,18 @@ function chatFixture() {
     A.eq(res.budgetCapUsd, 40, 'the return value carries the effective $ cap too');
   }
 
+  for (const scope of ['week', 'month']) {
+    const { seq, emit } = setup();
+    const provider = makeReplayProvider(chatFixture());
+    const budget = { check: () => ({ scope, usd: 50, cap: 40 }) };
+    const res = await runAgentLoop({ messages: [{ role: 'user', content: 'hi' }], provider, emit, cost: makeCostEngine({ priceOf: provider.priceOf }), model: 'replay/model', agentId: 'a', runId: 'r', budget });
+    const endEv = seq.find(e => e.name === 'agent.run.end');
+    A.eq(endEv.payload.budgetScope, scope, scope + ' stop survives event validation');
+    A.eq(endEv.payload.budgetCapUsd, 40, scope + ' stop includes its cap');
+    A.eq(res.budgetScope, scope, scope + ' stop is returned to the caller');
+    A.eq(provider.callCount(), 0, scope + ' cap stops the paid call');
+  }
+
   // ---- per-RUN hard ceiling: maxCostUsd 0 blocks before any paid call, named as scope 'run' ----
   {
     const { seq, emit } = setup();
@@ -559,6 +571,77 @@ function chatFixture() {
     A.eq(res.usd, 0, 'cold catalog run has no guessed usd inside the loop');
     A.eq(res.model, 'cold/model', 'loop result keeps the requested model identity');
     A.eq(res.unpricedUsage, [{ model: 'cold/model', tokensIn: 1000, tokensOut: 500 }], 'unpriced usage is returned for final backfill');
+  }
+
+  // ---- every metered stream requires a current Q approval and releases its cap reservation ----
+  {
+    const { seq, emit } = setup();
+    const provider = makeReplayProvider(chatFixture());
+    const rawStream = provider.stream;
+    let released = 0, authorized = 0, requestSeen = null;
+    provider.stream = async function* (request) {
+      requestSeen = request;
+      yield* rawStream.call(provider, request);
+    };
+    const res = await runAgentLoop({
+      messages: [{ role: 'user', content: 'hi' }], provider, emit,
+      cost: makeCostEngine({ priceOf: provider.priceOf }), model: 'replay/model', agentId: 'a', runId: 'paid-run',
+      authorizePaidCall: async () => {
+        authorized++;
+        return {
+          requestId: 'approved-once',
+          chargeBound: { verified: true, usd: 0.01 }, capRemainingUsd: 0.02,
+          isValid: () => true, release() { released++; }
+        };
+      }
+    });
+    A.eq(res.reason, 'done', 'approved paid stream completes');
+    A.eq(authorized, 1, 'one approval is requested per provider stream');
+    A.eq(released, 1, 'the reservation is released after the stream settles');
+    A.eq(requestSeen.financeChargeBound, { verified: true, usd: 0.01 }, 'verified bound is carried into provider admission');
+    A.eq(requestSeen.financeCapRemainingUsd, 0.02, 'approved cap headroom is carried into provider admission');
+    A.eq(requestSeen.financeQApproval.valid, true, 'the one-use Q decision is carried into provider admission');
+    A.eq(requestSeen.financeQApproval.requestId, 'approved-once', 'the provider request carries its approval identity');
+    A.eq(requestSeen.preStreamRetries, 0, 'a one-use approval cannot authorize an adapter retry');
+    A.eq(seq.filter(event => event.name === 'agent.run.error').length, 0, 'successful approval emits no run error');
+  }
+  {
+    const { seq, emit } = setup();
+    const provider = makeReplayProvider(chatFixture());
+    const error = Object.assign(new Error('Q denied the call'), { code: 'paid_call_blocked' });
+    const res = await runAgentLoop({
+      messages: [{ role: 'user', content: 'hi' }], provider, emit,
+      cost: makeCostEngine({ priceOf: provider.priceOf }), model: 'replay/model', runId: 'denied-run',
+      authorizePaidCall: async () => { throw error; }
+    });
+    A.eq(res.failureCode, 'paid_call_blocked', 'approval refusal ends the run explicitly');
+    A.eq(provider.callCount(), 0, 'provider dispatch never occurs after a denied approval');
+    A.eq(seq.find(event => event.name === 'agent.run.error').payload.transient, false, 'approval denial is not retried as a provider fault');
+  }
+  {
+    const { emit } = setup();
+    const provider = makeReplayProvider(chatFixture());
+    const error = Object.assign(new Error('approval gate refused during dispatch'), { code: 'paid_call_blocked' });
+    provider.stream = async function* () {
+      yield { type: 'usage', usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } };
+      throw error;
+    };
+    const order = [];
+    const baseCost = makeCostEngine({ priceOf: provider.priceOf });
+    const cost = {
+      estimate: (...args) => baseCost.estimate(...args),
+      reconcile: (...args) => { order.push('reconcile'); return baseCost.reconcile(...args); }
+    };
+    const res = await runAgentLoop({
+      messages: [{ role: 'user', content: 'hi' }], provider, emit, cost,
+      model: 'replay/model', runId: 'approved-then-blocked',
+      authorizePaidCall: async () => ({
+        chargeBound: { verified: true, usd: 1 }, capRemainingUsd: 2,
+        isValid: () => true, release() { order.push('release'); }
+      })
+    });
+    A.eq(res.failureCode, 'paid_call_blocked', 'a provider-side approval block ends the run explicitly');
+    A.eq(order.join(','), 'reconcile,release', 'observed usage is reconciled before the reservation is released on a blocked stream');
   }
 
   A.report('loop.replay.test');

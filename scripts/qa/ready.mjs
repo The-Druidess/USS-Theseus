@@ -147,7 +147,7 @@ export function checkBugRegister(input) {
 }
 
 // ---- CHECK 2: guardian last cycle GREEN + fresh + saw current trunk ------------------------------
-// input: { missing?, error?, stampIso, trunkHead, result, gatesRan:[], gatesSkipped:[], artifact? }
+// input: { missing?, error?, stampIso, trunkHead, result, gatesRan:[], gatesSkipped:[], gates:[], artifact? }
 // cfg:   { nowMs, maxStaleMs, currentTrunk, trunkDrift, driftError? }
 export function checkGuardian(input, cfg) {
   input = input || {}; cfg = cfg || {};
@@ -166,6 +166,20 @@ export function checkGuardian(input, cfg) {
 
   const fresh = freshness(input.stampIso, cfg.nowMs, cfg.maxStaleMs != null ? cfg.maxStaleMs : DEFAULTS.maxStaleMs);
   if (!fresh.ok) return mk(false, 'guardian cycle ' + fresh.reason, value);
+
+  const httpGates = Array.isArray(input.gates) ? input.gates.filter(g => g && g.id === 'http-e2e') : [];
+  const httpGate = httpGates[0];
+  if (!ran.includes('http-e2e') || httpGates.length !== 1 || httpGate.exitCode !== 0
+      || httpGate.blocked || httpGate.timedOut) {
+    return mk(false, 'guardian cycle lacks a successful HTTP integration gate containing the real-sidecar smoke', value);
+  }
+  const maxAge = cfg.maxStaleMs != null ? cfg.maxStaleMs : DEFAULTS.maxStaleMs;
+  const smokeStart = freshness(httpGate.startedAt, cfg.nowMs, maxAge);
+  const smokeEnd = freshness(httpGate.completedAt, cfg.nowMs, maxAge);
+  if (!smokeStart.ok || !smokeEnd.ok || Date.parse(httpGate.startedAt) > Date.parse(httpGate.completedAt)
+      || Date.parse(httpGate.completedAt) > Date.parse(input.stampIso)) {
+    return mk(false, 'guardian HTTP integration smoke is not freshly attested', value);
+  }
 
   // trunk drift: the guardian ran on input.trunkHead; the host counted how many commits current trunk
   // is ahead. A drift the host could not compute is fail-closed (no-fake-green).

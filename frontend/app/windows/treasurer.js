@@ -2,7 +2,7 @@
 'use strict';
 const TreasurerPortal = (() => {
   const avatarId = 'portal-treasurer';
-  const capKeys = ['perRun', 'perAgent', 'perDay', 'global'];
+  const capKeys = ['perRun', 'perAgent', 'perDay', 'perWeek', 'perMonth', 'global'];
   const crewEntry = { id: avatarId, name: 'TREASURER', color: '#d9b65c', open: () => openFor(avatarId) };
   let unsubscribe = null;
   let monitorTimer = null, liveStatus = null, liveAt = 0, liveError = null, reading = false;
@@ -63,7 +63,7 @@ const TreasurerPortal = (() => {
         'Use the server-supplied TREASURY SNAPSHOT or treasury.status for current facts. Never invent activity, income, records, or reservations. Never claim to poll, watch, or work between requests.',
         'The deterministic gate filters execution before dispatch even while you are idle. You cannot authorize payments, change protected limits, bypass refusals, retry denied paid calls, or control external invoices.',
         'Shared USD ceilings: $50/calendar day, $500/Monday-Sunday week, $1000/calendar month in America/Phoenix, all apply together. These are not independent allowances for each agent or workstation.',
-        'Current admission is stricter: paid/unknown-cost operations including Claude CLI remain blocked because guaranteed billed-charge adapters and paid reservations are unavailable. Only approved local operations are admitted.',
+        'Current admission is stricter: paid/unknown-cost provider calls including Claude CLI remain blocked because guaranteed billed-charge adapters and paid reservations are unavailable. Authorized Slack traffic is an exception with unverified charges outside strict reservations.',
         'Existing subscriptions, manual purchases, taxes/adjustments and other applications are outside this runtime gate. Etsy/Shopify income, fulfillment expenses, and fees are not connected. Missing data is UNKNOWN, not zero.',
         'Keep treasury notes in the normal memory system when approved. Tone and appearance never change financial authority. Never initiate purchases, publishing, background loops or delegation. Give concise, factual answers.'
       ].join('\n'),
@@ -79,7 +79,7 @@ const TreasurerPortal = (() => {
     const audit = liveStatus.enforcement?.audit;
     return 'Gate: ' + officerStatus(avatarId) + '\n' +
       'Independent deterministic pre-dispatch filter. The AI adviser cannot bypass it.\n' +
-      (liveStatus.enabled ? 'Paid/unknown-cost actions remain BLOCKED. No positive-cost reservation adapter is enabled.\n'
+      (liveStatus.enabled ? 'Paid/unknown-cost provider calls remain BLOCKED. No positive-cost reservation adapter is enabled.\nAuthorized Slack traffic is an exception; its charges are unverified and outside strict reservations.\n'
         : 'WARNING: strict finance is DISABLED; the legacy governor is not a guaranteed precharge limit.\n') +
       'Policy: $50/calendar day, $500/Monday-Sunday week, $1000/calendar month; America/Phoenix.\n' +
       'Last server read: ' + new Date(liveAt).toLocaleString() + '\n' +
@@ -157,7 +157,7 @@ const TreasurerPortal = (() => {
     const money = key => known ? dollars(status[key]) : 'UNKNOWN';
     const lines = [
       'Recorded model/API spending only - not a complete business ledger.',
-      'Recorded spend, trailing 24 hours: ' + money('spentToday'),
+      'Recorded spend, calendar day: ' + money('spentToday'),
       'Recorded lifetime spend: ' + money('lifetime'),
       'In-flight reported spend (not a reservation): ' + money('live'),
       'Unsettled run receipts: ' + status.unsettled.length,
@@ -165,7 +165,10 @@ const TreasurerPortal = (() => {
       '',
       'CURRENT GOVERNOR SETTINGS (not strict pre-charge ceilings)',
     ];
-    for (const [key, label] of [['perRun', 'Per run'], ['perAgent', 'Per agent'], ['perDay', 'Trailing 24 hours'], ['global', 'Lifetime pool']]) {
+    for (const [key, label] of [
+      ['perRun', 'Per run'], ['perAgent', 'Per agent'], ['perDay', 'Calendar day'],
+      ['perWeek', 'Calendar week'], ['perMonth', 'Calendar month'], ['global', 'Lifetime pool']
+    ]) {
       lines.push(label + ': ' + (status.caps[key] === 0 ? 'UNLIMITED' : dollars(status.caps[key])));
     }
     const strict = status.strictFinance;
@@ -174,9 +177,13 @@ const TreasurerPortal = (() => {
         throw new Error('Invalid strict finance enforcement response.');
       }
       lines.push('', 'STRICT FINANCE ACTIVE - LOCAL ONLY',
-        'Paid/unknown-cost operations: BLOCKED before dispatch.',
+        'Paid/unknown-cost provider calls: BLOCKED before dispatch.',
         'Approved local models: ' + (strict.localModels.join(', ') || 'NONE - policy needs repair'),
         'Positive-cost adapters: NONE. No paid reservation path is enabled.',
+        strict.slackExceptionError ? 'Slack exception: UNKNOWN - ' + strict.slackExceptionError
+          : strict.slackException === true ? 'Slack exception: AUTHORIZED; its charges are unverified and outside strict reservations.'
+          : strict.slackException === false ? 'Slack exception: NOT AUTHORIZED.'
+          : 'Slack exception: UNKNOWN - status not reported.',
         'External/manual charges and existing subscriptions are outside this gate.');
       if (strict.error) lines.push('POLICY ERROR: ' + strict.error);
       if (strict.accountingKnown === true) {
@@ -199,11 +206,12 @@ const TreasurerPortal = (() => {
   function build(body) {
     body.innerHTML =
       '<p class="set-about"><b>TREASURER - FINANCE PORTAL</b><br>' +
-      'Independent deterministic controls. The Treasurer AI adviser has a separate dossier and chat; this panel makes no model calls.</p>' +
+      'Independent deterministic controls. The Treasurer AI adviser has a separate dossier and COMMS; this panel makes no model calls.</p>' +
       '<h4 data-finance-policy>FINANCE POLICY - CHECKING ENFORCEMENT</h4>' +
       '<p>Combined station totals in USD: <b>$50 per calendar day</b>, <b>$500 per Monday-Sunday week</b>, ' +
       '<b>$1,000 per calendar month</b>. Timezone: <b>America/Phoenix</b>. All three periods apply together.</p>' +
-      '<p class="set-about">Strict local-only mode refuses all paid or unknown-cost operations before dispatch. ' +
+      '<p class="set-about">Strict local-only mode refuses paid or unknown-cost provider calls before dispatch. ' +
+      'Authorized Slack traffic is an exception; its charges are unverified and outside strict reservations. ' +
       'No positive-cost adapter or paid reservation path is enabled. The legacy governor below separately checks ' +
       'recorded costs between calls; its settings do not bypass strict mode. This portal never raises limits automatically.</p>' +
       '<div class="mc-acts"><button class="bb xs" data-finance-refresh>REFRESH SPENDING</button>' +

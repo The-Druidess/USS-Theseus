@@ -31,6 +31,7 @@ const ImageTask = require('./image-task.js');
 const { makeCostEngine } = require('./cost.js');
 const { makeLedger } = require('./ledger.js');
 const { makeBudget } = require('./budget.js');
+const { conservativeCatalogChargeBound, withPaidCallApproval, makePaidCallApproval } = require('./paid-call-approval.js');
 const { makeCredits } = require('./credits.js');   // managed-credit backend adapter (inert unless STARNET_CREDITS_URL is set)
 const { makeTierList } = require('./tierlist.js');   // editorial model tier list from the linked cloud (picker badges)
 const { makeCreditsLink } = require('./credits-link.js');   // device-pairing client + durable link config (inert unless STARNET_CLOUD_URL is set)
@@ -140,6 +141,10 @@ const {
    the guard, so primary runs, fallbacks and auxiliary passes all send a copy with Gmail/Drive tool results
    withheld. Built lazily: providers are constructed long after boot, and connector configs are read per request. */
 let googleRelayGuardInstance = null;
+const activeProviderStreams = new Set();
+function shipHaltedError() {
+  return Object.assign(new Error('The station is stopped; explicitly resume before running provider calls.'), { code: 'SHIP_HALTED' });
+}
 function googleRelayGuard() {
   if (!googleRelayGuardInstance) googleRelayGuardInstance = require('./mcp/google-relay-guard.js').makeGoogleRelayGuard({
     googleClient: require('./mcp/google-client.js'), tools: require('./mcp/transport.google.js').TOOLS,
@@ -160,8 +165,27 @@ function selectProvider(opts) {
   const guarded = opts && normalizeProvider(opts.provider) === 'starnet' ? googleRelayGuard().guardProvider(built) : built;
   return Object.assign({}, guarded, {
     stream: async function* (request) {
+      if (shipHalt.halted()) throw shipHaltedError();
       if (strictFinance) strictFinance.assertProvider(normalizeProvider(opts && opts.provider), opts && opts.baseUrl, request);
-      yield* guarded.stream(request);
+      const controller = new AbortController();
+      const outer = request && request.signal;
+      const onAbort = () => controller.abort(outer.reason);
+      if (outer) {
+        if (outer.aborted) onAbort();
+        else outer.addEventListener('abort', onAbort, { once: true });
+      }
+      const active = { controller, halted: false };
+      activeProviderStreams.add(active);
+      try {
+        yield* guarded.stream(Object.assign({}, request, { signal: controller.signal }));
+        if (active.halted) throw shipHaltedError();
+      } catch (error) {
+        if (active.halted) throw shipHaltedError();
+        throw error;
+      } finally {
+        activeProviderStreams.delete(active);
+        if (outer) outer.removeEventListener('abort', onAbort);
+      }
     }
   });
 }
@@ -432,7 +456,10 @@ function spawnStopHelper(file, args, options) {
 for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
   const original = stationChildProcess[name];
   stationChildProcess[name] = (...args) => {
-    if (strictFinance) strictFinance.assertProcess();
+    if (strictFinance) {
+      const options = args[2] && typeof args[2] === 'object' ? args[2] : {};
+      strictFinance.assertProcess({ path: args[0], cwd: options.cwd, sandboxed: false });
+    }
     return original(...args);
   };
 }
@@ -677,10 +704,16 @@ if (!workspaceOwnerClaim.ok) {
 // cannot run handlers, so their valid PID-stamped claim is recovered by the next boot instead.
 process.once('exit', () => { try { workspaceOwner.release(); } catch (_) {} });
 const STRICT_FINANCE_FILE = path.join(WORKSPACES, 'strict-finance.json');
+const financeMigration = require('./finance-migration.js').makeFinanceMigration({
+  fs, path, workspace: WORKSPACES, now: () => Date.now(),
+  onError: error => console.error('[finance-migration] SHADOW/MODE ERROR: ' + error.message)
+});
+if (financeMigration.mode().shadow) financeMigration.startShadow();
 const slackAuthorization = require('./channels/slack-authorization.js').makeSlackAuthorization({
   fs, path, workspace: WORKSPACES, writeDurable: writeFileDurable
 });
 strictFinance = strictFinanceMod.makeStrictFinance({
+  migration: financeMigration,
   slackAuthorized: () => slackAuthorization.authorized(),
   isSlackTarget: target => {
     const chats = channelStore.loadChatMap().chats || {};
@@ -699,7 +732,8 @@ strictFinance = strictFinanceMod.makeStrictFinance({
     try { return JSON.parse(fs.readFileSync(STRICT_FINANCE_FILE, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
   },
-  onError: error => console.error('[strict-finance] FAIL CLOSED: ' + error.message)
+  onError: error => console.error('[strict-finance] FAIL CLOSED: ' + error.message),
+  onShadowError: error => console.error('[finance-migration] SHADOW ERROR: ' + error.message)
 });
 require('./tools/registry.js').attachFinancialGuard((call, tool, ctx) => strictFinance.assertTool(call, tool, ctx));
 const { makeFinanceDirectiveStore, financeDirectiveContext } = require('./finance-directive.js');
@@ -812,19 +846,19 @@ function resolveKnob(envSuffix, savedKey, def) {
 }
 function knobEnvLocked(envSuffix) { const e = envSuffix ? ENV(envSuffix) : null; return e != null && String(e).trim() !== '' && Number(e) >= 0; }
 
-// maxIters: optional per-run tool-turn ceiling. Default OFF (0); users/deploys may opt into one.
+// maxIters: per-run tool-turn ceiling. Defaults to four; users/deploys may opt into a different bound.
 // maxToolBytes: the per-run tool-output FLOOR — the effective cap scales with the model's context window
 // (toolBytesCapFor at the run seam) UNLESS SKYNET_MAX_TOOL_BYTES is explicitly set, which pins the cap
 // absolutely (deterministic tests + locked-down deploys).
 // maxUnpricedTokens: per-run TOKEN ceiling for turns no catalog/table could price on a METERED provider (the $ cap
 // is blind to them). SKYNET_MAX_UNPRICED_TOKENS overrides; 0 disables. OAuth/unmetered providers are exempt.
-const CAPS = { maxIters: resolveKnob('MAX_ITERS', 'maxIters', 0), maxCostUsd: 1.00, maxRepeat: 3, toolTimeoutMs: 30000, maxToolBytes: resolveKnob('MAX_TOOL_BYTES', 'maxToolBytes', 120000), maxUnpricedTokens: resolveKnob('MAX_UNPRICED_TOKENS', 'maxUnpricedTokens', 2000000) };
+const CAPS = { maxIters: resolveKnob('MAX_ITERS', 'maxIters', 4), maxCostUsd: 1.00, maxRepeat: 3, toolTimeoutMs: 30000, maxToolBytes: resolveKnob('MAX_TOOL_BYTES', 'maxToolBytes', 120000), maxUnpricedTokens: resolveKnob('MAX_UNPRICED_TOKENS', 'maxUnpricedTokens', 1000000) };
 const MAX_TOOL_BYTES_PINNED = knobEnvLocked('MAX_TOOL_BYTES');
 const MCP_CALL_TIMEOUT_MS = 120000;   // default connector call/handshake budget (mcp/manager.js); per-connector timeoutMs overrides
-// Spend governance: per-run, per-agent and global ceilings default OFF; per-DAY ships ON as a soft rail
-// (budgetcaps.SHIPPED_DEFAULTS — the 2026-09-17 runaway-loop incident). num() passes a parsed value through
-// (including 0 -> UNGOVERNED via budget.js capOf, e.g. SKYNET_BUDGET_PER_DAY=0 disables the day pool); only an
-// empty/missing/negative/non-numeric value falls back to the shipped default.
+// Spend governance: per-run and calendar day/week/month ceilings ship enabled
+// (budgetcaps.SHIPPED_DEFAULTS). num() passes a parsed value through
+// (including 0 -> UNGOVERNED via budget.js capOf); only an empty/missing/negative/non-numeric value
+// falls back to the shipped default.
 const num = (v, d) => { if (v == null || String(v).trim() === '') return d; const n = Number(v); return (typeof n === 'number' && !isNaN(n) && n >= 0) ? n : d; };
 // CONNECTOR SCHEMA FOOTPRINT (w2, 2026-09-22): once a run's MCP connector tools pass EITHER threshold, the largest
 // servers stop riding every request — deferred (still granted, found through tool.search) with a one-line server
@@ -839,8 +873,10 @@ let lastToolFootprintLog = '';   // de-dupes the [tools] footprint log line to c
 const BUDGET_SHIPPED = budgetCaps.shippedDefaults();
 const BUDGET_CAPS = {
   perRun: num(ENV('BUDGET_PER_RUN'), BUDGET_SHIPPED.perRun),
-  perAgent: num(ENV('BUDGET_PER_AGENT'), BUDGET_SHIPPED.perAgent),   // multi-agent fairness rail: one agent's cumulative spend (0 = ungoverned; default OFF — a lifetime cap punishes engagement, not runaways)
-  perDay: num(ENV('BUDGET_PER_DAY'), BUDGET_SHIPPED.perDay),         // $25/day soft rail: run ends 'budget'/'day', one-click RESUME in the Budget panel
+  perAgent: num(ENV('BUDGET_PER_AGENT'), BUDGET_SHIPPED.perAgent),
+  perDay: num(ENV('BUDGET_PER_DAY'), BUDGET_SHIPPED.perDay),
+  perWeek: num(ENV('BUDGET_PER_WEEK'), BUDGET_SHIPPED.perWeek),
+  perMonth: num(ENV('BUDGET_PER_MONTH'), BUDGET_SHIPPED.perMonth),
   global: num(ENV('BUDGET_GLOBAL'), BUDGET_SHIPPED.global)
 };
 // Issue #53: what a StarNet-credit run reserves (= its per-run ceiling) when no positive per-run cap is in force.
@@ -1215,16 +1251,13 @@ const ledgerIo = {
   }
 };
 const ledger = makeLedger({ io: ledgerIo, clock: { now: () => Date.now() }, nextId: () => crypto.randomUUID() });
-const budget = makeBudget({ caps: { agent: BUDGET_CAPS.perAgent, day: BUDGET_CAPS.perDay, global: BUDGET_CAPS.global }, ledger, clock: { now: () => Date.now() }, strictScope: budgetScopeIsExplicit });
-// A cap someone CHOSE is strict (fail-closed on uncertain spend history); the SHIPPED $25/day default is a soft rail
-// nobody chose (budget.js strictScope). agent/global ship at 0, so any governed value there was chosen. Read at
-// check time, after the saved overrides have loaded.
-function budgetScopeIsExplicit(scope) {
-  if (scope !== 'day') return true;
-  const env = ENV('BUDGET_PER_DAY');
-  if (env != null && String(env).trim() !== '') return true;
-  return !!(budgetOverrides && Object.prototype.hasOwnProperty.call(budgetOverrides, 'perDay'));
-}
+const budget = makeBudget({
+  caps: {
+    agent: BUDGET_CAPS.perAgent, day: BUDGET_CAPS.perDay, week: BUDGET_CAPS.perWeek,
+    month: BUDGET_CAPS.perMonth, global: BUDGET_CAPS.global
+  },
+  ledger, clock: { now: () => Date.now() }, strictScope: () => true
+});
 /* ---- managed credits (config-gated). Shares the SAME spend ledger as the run finalizer, so a managed run's
    final truth lands in one place. INERT (configured() === false) unless CREDITS_URL is set — then admission can
    reserve/refund against a managed account and the STORE surface + /api/credits come alive. */
@@ -1334,7 +1367,7 @@ function retryCreditsSelfHealIfDue() {
   return runCreditsSelfHeal();
 }
 
-/* ---- P0-2 budget-caps persistence (SETTINGS → Budget). The four USD caps were env-only; now they persist in a
+/* ---- P0-2 budget-caps persistence (SETTINGS → Budget). The USD caps were env-only; now they persist in a
    PROTECTED sibling file (durable + .bak, like connectors/permissions) and apply LIVE to the running governor
    without a restart. PRECEDENCE (additive, never breaks an env deploy): a persisted key wins, else the env
    default (BUDGET_CAPS). A persisted key may be 0 = "no cap" (ungoverned) — that is a REAL saved choice and
@@ -1344,31 +1377,69 @@ const BUDGET_FILE = path.join(WORKSPACES, 'budget.json');
 const BUDGET_CAP_KEYS = budgetCaps.KEYS;
 const budgetStore = makeDomainStore({
   fs, path, file: BUDGET_FILE, version: 1, writeDurable: writeFileDurable,
-  defaults: () => ({}),
-  normalize: value => budgetCaps.cleanOverrides(value || {}),
-  encode: value => ({ caps: value }),
-  decode: envelope => envelope && envelope.caps && typeof envelope.caps === 'object' && !Array.isArray(envelope.caps) ? envelope.caps : undefined,
+  defaults: () => ({ caps: {}, requests: [] }),
+  normalize: value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.requests || [])) {
+      throw new Error('Invalid budget state');
+    }
+    const requests = (value.requests || []).map(request => {
+      if (!request || typeof request !== 'object' || Array.isArray(request)
+          || typeof request.id !== 'string' || !request.id.trim() || request.id.length > 80
+          || !BUDGET_CAP_KEYS.includes(request.scope)
+          || typeof request.amountUsd !== 'number' || !Number.isFinite(request.amountUsd)
+          || request.amountUsd <= 0 || request.amountUsd > budgetCaps.CAP_MAX
+          || typeof request.task !== 'string' || !request.task.trim() || request.task.length > 200
+          || typeof request.reason !== 'string' || !request.reason.trim() || request.reason.length > 1000
+          || !Number.isSafeInteger(request.requestedAt) || request.requestedAt <= 0
+          || !['pending', 'approved', 'denied'].includes(request.status)
+          || (request.status === 'pending' ? request.reviewedAt !== null
+            : (!Number.isSafeInteger(request.reviewedAt) || request.reviewedAt <= 0
+              || typeof request.reviewedBy !== 'string' || !request.reviewedBy
+              || (request.reviewChannelId != null && typeof request.reviewChannelId !== 'string')))) {
+        throw new Error('Invalid budget request record');
+      }
+      return {
+        id: request.id, scope: request.scope, amountUsd: request.amountUsd,
+        task: request.task.trim(), reason: request.reason.trim(), requestedAt: request.requestedAt,
+        status: request.status, reviewedAt: request.reviewedAt,
+        reviewedBy: request.status === 'pending' ? null : request.reviewedBy,
+        reviewChannelId: request.status === 'pending' ? null : (request.reviewChannelId || null)
+      };
+    });
+    if (requests.length > 200) throw new Error('Too many budget request records');
+    return { caps: budgetCaps.cleanOverrides(value.caps || {}), requests };
+  },
+  encode: value => ({ caps: value.caps, requests: value.requests }),
+  decode: envelope => envelope && envelope.caps && typeof envelope.caps === 'object' && !Array.isArray(envelope.caps)
+    ? { caps: envelope.caps, requests: envelope.requests === undefined ? [] : envelope.requests } : undefined,
   onIssue: reportDomainStoreIssue('budget')
 });
+const budgetStateRead = budgetStore.load();
+const budgetStateWritable = ['absent', 'ok', 'recovered'].includes(budgetStateRead.status);
 // the caps actually in force this process = persisted-or-env, recomputed by applyBudgetCaps(). Starts = env defaults.
 let effectiveCaps = Object.assign({}, BUDGET_CAPS);
-let budgetOverrides = {};   // only the keys the user has explicitly saved (each a finite >=0 number); absent = use env
-function loadBudgetOverrides() {
-  return budgetStore.load().value;
-}
-function saveBudgetOverrides() {
-  try { budgetStore.save(budgetOverrides); }   // fsync-durable + .bak last-known-good + normalized read-back proof
-  catch (e) { console.warn('[budget] persist failed:', (e && e.message) || e); }
+let budgetOverrides = budgetStateRead.value.caps; // only the explicitly saved keys; absent = use env
+let budgetRequests = budgetStateRead.value.requests;
+function saveBudgetState(nextCaps, nextRequests) {
+  if (!budgetStateWritable) throw new Error('budget state storage is unreadable; repair it before changing limits');
+  const saved = budgetStore.save({
+    caps: nextCaps === undefined ? budgetOverrides : nextCaps,
+    requests: nextRequests === undefined ? budgetRequests : nextRequests
+  });
+  budgetOverrides = saved.value.caps;
+  budgetRequests = saved.value.requests;
+  return saved.value;
 }
 // recompute effectiveCaps from (persisted override ?? env default) and push the cross-run pools into the live
 // governor. Called at boot and after every saved cap change — no restart needed.
 function applyBudgetCaps() {
   effectiveCaps = budgetCaps.resolveCaps(BUDGET_CAPS, budgetOverrides);
-  // perDay/perAgent/global are the SOFT cross-run pools the governor owns; perRun is the loop's per-run hard ceiling
-  // (read from effectiveCaps at run time — see runAgentLoop limits), so it needs no setCaps push.
-  budget.setCaps({ agent: effectiveCaps.perAgent, day: effectiveCaps.perDay, global: effectiveCaps.global });
+  // Cross-run pools are enforced by the governor; perRun is enforced by the loop.
+  budget.setCaps({
+    agent: effectiveCaps.perAgent, day: effectiveCaps.perDay,
+    week: effectiveCaps.perWeek, month: effectiveCaps.perMonth, global: effectiveCaps.global
+  });
 }
-budgetOverrides = loadBudgetOverrides();
 applyBudgetCaps();
 
 /* ---- P0-3 fallback-chain persistence (SETTINGS → Models). The ordered "if the primary model fails, try these
@@ -2716,10 +2787,11 @@ function channelRunConfigFor(agentId, candidate) {
    or its poller is announced as usable. Catalog probes are insufficient (OpenRouter's catalog is public), so the
    proof is one bounded tiny inference through the same adapter and OAuth-refresh seams as a real run. The result
    contains no credential and is safe to surface in the authenticated setup response. */
-async function probeChannelRunConfig(config, timeoutMs) {
+async function probeChannelRunConfig(config, timeoutMs, agentId) {
   const c = config || {};
   if (!c.ok) return { ok: false, error: String(c.error || 'agent provider is not configured') };
   const providerId = normalizeProvider(c.provider);
+  const callRunId = 'channel-probe-' + crypto.randomUUID();
   const reasoningEffort = resolveReasoningEffort(providerId, c.reasoningEffort);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), Number.isFinite(timeoutMs) ? Math.max(1000, timeoutMs) : 30000);
@@ -2734,6 +2806,12 @@ async function probeChannelRunConfig(config, timeoutMs) {
     } else {
       provider = selectProvider({ provider: providerId, fetch: globalThis.fetch, key: c.key, baseUrl: c.baseUrl, reasoningEffort });
     }
+    const cost = makeCostEngine({ priceOf: provider.priceOf });
+    provider = withStandalonePaidApproval(provider, {
+      providerId, baseUrl: c.baseUrl, runId: callRunId, agentId: String(agentId || c.agentId || 'station'), cost,
+      isUnmetered: () => !!((getProviderProfile(providerId) || {}).unmetered)
+        || strictFinance.isVerifiedZeroCostProvider(providerId, c.baseUrl),
+    });
     let answered = false;
     for await (const ev of provider.stream({ model: c.model, messages: [{ role: 'user', content: 'Reply exactly OK.' }], reasoningEffort, signal: ctrl.signal })) {
       if (ev && ((ev.type === 'text' && ev.delta) || ev.type === 'done')) answered = true;
@@ -6029,8 +6107,12 @@ function saveCronHalted(halted) {
   if (!r.ok) throw new Error('cron halt durable read-back failed: ' + r.error);
 }
 let cronHalted = loadCronHalted();
+const shipHalt = require('./ship-halt.js').makeShipHalt({
+  fs, path, workspace: WORKSPACES, writeDurable: writeFileDurable, now: () => Date.now(),
+  onError: error => console.error('[ship] halt state unavailable:', error.message)
+});
 // a station booted while E-STOPped starts its plugins with background jobs paused (their hooks still guard)
-pluginRuntime.setJobsPaused(cronHalted || strictFinance.enabled());
+pluginRuntime.setJobsPaused(cronHalted || shipHalt.halted() || strictFinance.enabled());
 // The ONE resume seam: clear the durable halt and re-arm the live timer when the user's arm intent says so.
 // Called from every explicit resume path so halt-lift semantics can't drift between them.
 function liftCronHalt() {
@@ -6038,7 +6120,7 @@ function liftCronHalt() {
   // Persist FIRST: a failed write must leave this process halted instead of creating a restart-only reversal.
   saveCronHalted(false);
   cronHalted = false;
-  pluginRuntime.setJobsPaused(strictFinance.enabled());
+  pluginRuntime.setJobsPaused(shipHalt.halted() || strictFinance.enabled());
   if (cronArmed) armCron();
   return true;
 }
@@ -9404,9 +9486,11 @@ async function runQuestRefreshCycle(why) {
   if (!cronHasCredential(providerId, key)) { questRefreshNote({ outcome: 'skipped', reason: cronCredentialError(providerId, 'the quest refresh') }); return; }
   const model = resolveAuxModel() || (usingCodex ? CODEX_DEFAULT_MODEL : CRON_DEFAULT_MODEL);   // aux-tier: the ONE aux-model resolution (STARNET_AUX_MODEL, legacy REFLECT_MODEL)
   if (!model) { questRefreshNote({ outcome: 'skipped', reason: 'no default model configured (set DEFAULT_MODEL)' }); return; }
+  const callRunId = 'questrefresh-' + crypto.randomUUID();
   const ac = new AbortController();
   const timer = setTimeout(() => { try { ac.abort(); } catch (_) {} }, QUESTREFRESH_TIMEOUT_MS);
   let usd = 0, tokens = 0;
+  let ledgerBooked = false;
   try {
     const capturedGoal = commanderGoals.get();
     const capturedGoalBinding = QuestRefresh.goalBinding(capturedGoal);
@@ -9481,6 +9565,16 @@ async function runQuestRefreshCycle(why) {
     else if (usingDeviceOAuth) { const token = await ensureOAuthAccessToken(providerId); provider = selectProvider({ provider: providerId, fetch: globalThis.fetch, token, headers: oauthInferenceHeaders(providerId), baseUrl }); }
     else provider = selectProvider({ provider: providerId, fetch: globalThis.fetch, key, baseUrl });
     const cost = makeCostEngine({ priceOf: provider.priceOf });
+    provider = withStandalonePaidApproval(provider, {
+      providerId, baseUrl, runId: callRunId, agentId: 'station', cost,
+      isUnmetered: () => !!((getProviderProfile(providerId) || {}).unmetered)
+        || strictFinance.isVerifiedZeroCostProvider(providerId, baseUrl),
+      onReconciled: actual => {
+        usd = actual.usd || 0;
+        tokens = (actual.tokensIn || 0) + (actual.tokensOut || 0);
+        ledgerBooked = true;
+      }
+    });
     const directive = QuestRefresh.buildDirective(evidenceCtx);
     // ONE streamed completion (the scout/reflection aux plumbing), spend reconciled + booked below.
     const req = { model, stream: true, signal: ac.signal, messages: [
@@ -9492,8 +9586,10 @@ async function runQuestRefreshCycle(why) {
       if (ev && ev.type === 'text') out += ev.delta;
       else if (ev && ev.type === 'usage') usage = ev.usage;
     }
-    const c = cost.reconcile(usage, model);
-    usd += c.usd || 0; tokens += (c.tokensIn || 0) + (c.tokensOut || 0);
+    if (!ledgerBooked) {
+      const c = cost.reconcile(usage, model);
+      usd = c.usd || 0; tokens = (c.tokensIn || 0) + (c.tokensOut || 0);
+    }
 
     if (capturedGoalBinding !== QuestRefresh.goalBinding(commanderGoals.get())) {
       questRefreshNote({ outcome: 'skipped', reason: 'goal or next milestone changed during planning — refresh will use the new direction' });
@@ -9535,7 +9631,7 @@ async function runQuestRefreshCycle(why) {
     try { questRefreshNote({ outcome: 'error', reason: (e && e.message) || 'quest refresh cycle failed' }); } catch (_) {}
   } finally {
     clearTimeout(timer);
-    if (usd) { try { ledger.record({ runId: 'questrefresh-' + Date.now(), agentId: 'station', turns: 0, usd, tokens, model: model || '', unmetered: !!((getProviderProfile(providerId) || {}).unmetered) }); } catch (_) {} }
+    if (usd && !ledgerBooked) { try { ledger.record({ runId: callRunId, agentId: 'station', turns: 0, usd, tokens, model: model || '', unmetered: !!((getProviderProfile(providerId) || {}).unmetered) }); } catch (error) { failNote('questrefresh.ledger', error); } }
   }
 }
 
@@ -9724,7 +9820,7 @@ function startTelegram(token, key, model, agentCfg) {
   const secretsPersisted = saveChannelSecrets(channelSecrets);   // read-back-proven; surfaced by the connect route
   let adapterRef = null;
   const hub = makeChannelHub({
-    channel: 'telegram', runOnce: runOnce, store: channelStore,
+    channel: 'telegram', runOnce: runOnce, store: channelStore, isShipHalted: () => shipHalt.halted(),
     historyFor: (streamId) => transcriptStore.reconstruct(streamId, { limit: 100 }),
     runSlash: (input, sctx) => runSlashForChannel(input, sctx),   // shared slash registry — identical answers to the desktop
     userCommandNames: () => userCommandEntries().map(c => c.name),
@@ -9991,7 +10087,7 @@ function startTelegramBot(botId) {
   // instances would leave the command reporting success while the gate never changed.
   const botStore = makeBotScopedStore(botId);
   const hub = makeChannelHub({
-    channel: 'telegram:' + botId, runOnce: runOnce, store: botStore,
+    channel: 'telegram:' + botId, runOnce: runOnce, store: botStore, isShipHalted: () => shipHalt.halted(),
     historyFor: (streamId) => transcriptStore.reconstruct(streamId, { limit: 100 }),
     runSlash: (input, sctx) => runSlashForChannel(input, sctx),   // shared slash registry — identical answers to the desktop
     userCommandNames: () => userCommandEntries().map(c => c.name),
@@ -10133,7 +10229,7 @@ function startDiscord(token, key, model, agentCfg) {
   const secretsPersisted = saveChannelSecrets(channelSecrets);   // read-back-proven; surfaced by the connect route
   const wired = wireChannel(channelRegistry.get('discord'), {
     hub: {
-      runOnce: runOnce, store: channelStore,
+      runOnce: runOnce, store: channelStore, isShipHalted: () => shipHalt.halted(),
       historyFor: (streamId) => transcriptStore.reconstruct(streamId, { limit: 100 }),
       secrets: () => {
         const d = (channelSecrets && channelSecrets.discord) || {};
@@ -10249,7 +10345,7 @@ function getDevHub() {
     ownerSurface: true,   // DEV_MODE-only local route behind the launch token: every inbound is the Commander
     runSlash: (input, sctx) => runSlashForChannel(input, sctx),   // shared slash registry — identical answers to the desktop
     userCommandNames: () => userCommandEntries().map(c => c.name),
-    runOnce: runOnce, store: channelStore,
+    runOnce: runOnce, store: channelStore, isShipHalted: () => shipHalt.halted(),
     historyFor: (streamId) => transcriptStore.reconstruct(streamId, { limit: 100 }),
     send: (chatId, text) => devCaptureReply(chatId, text),
     secrets: devHubSecrets,
@@ -10364,6 +10460,7 @@ async function handleDevInbound(req, res) {
    adapter-dependency bag: slack gets the WebSocket + combined xoxb/xapp token, matrix gets homeserver+token+txn
    ids, signal gets the signal-cli REST endpoint+account. Adding channel N+1 stays a registry row, not a fork. ---- */
 const GENERIC_CHANNEL_IDS = ['slack', 'matrix', 'signal'];
+const SLACK_BUDGET_REVIEW_CHANNEL_ID = 'C0CP9EF93RC';
 function channelPersona(label) {
   return 'You are the Commander\'s AI agent aboard the STARNET station, reachable over ' + label + '. '
     + 'Address the user as "Commander", keep a spark of personality, and keep replies concise and chat-friendly. '
@@ -10372,6 +10469,106 @@ function channelPersona(label) {
 }
 const genericChannels = Object.create(null);   // id -> { adapter, hub } when connected
 const genericStatus = Object.create(null);     // id -> { connected, state, detail } (HTTP status truth)
+const paidCallApproval = makePaidCallApproval({
+  newId: () => crypto.randomUUID(),
+  requestApproval: request => {
+    const slack = genericChannels.slack;
+    if (!slack || !genericStatus.slack || !genericStatus.slack.connected || !slack.hub
+        || typeof slack.hub.requestPaidCallApproval !== 'function') {
+      return { decision: 'deny', error: 'Q paid-call approval requires the verified Slack connection.' };
+    }
+    return slack.hub.requestPaidCallApproval(request);
+  }
+});
+async function authorizeStandalonePaidCall(options) {
+  const o = options || {};
+  const provider = o.provider;
+  const request = o.request;
+  const runId = String(o.runId || '');
+  const agentId = String(o.agentId || '');
+  const signal = o.signal || (request && request.signal);
+  const quote = conservativeCatalogChargeBound(provider, request);
+  const now = Date.now();
+  const capRemainingUsd = quote.verified
+    ? budget.remainingPaidUsd(runId, agentId, o.spentUsd || 0, now, o.runCapUsd)
+    : null;
+  const legacyDenied = strictFinance.enabled()
+    && !strictFinance.isVerifiedZeroCostProvider(o.providerId, o.baseUrl);
+  const observe = qApproval => financeMigration.observe({
+    surface: 'provider', operation: String(o.providerId || 'unknown') + ':' + String(request && request.model || ''),
+    maxChargeUsd: quote.verified ? quote.usd : undefined,
+    capRemainingUsd, qApproval, unpriced: !quote.verified
+  }, legacyDenied ? 'deny' : 'allow', legacyDenied ? strictFinanceMod.CODE : null);
+  const deny = reason => {
+    observe(false);
+    const error = new Error((legacyDenied ? 'Strict finance: ' : 'Paid call blocked: ')
+      + reason + ' No provider request was sent.');
+    error.code = 'paid_call_blocked';
+    throw error;
+  };
+  if (!quote.verified) deny(legacyDenied
+    ? 'the existing strict-finance allow-list does not admit this provider.'
+    : quote.reason + '.');
+  if (!Number.isFinite(capRemainingUsd) || quote.usd > capRemainingUsd) deny(legacyDenied
+    ? 'the existing strict-finance allow-list does not admit this provider.'
+    : 'the conservative maximum charge does not fit within known remaining approved caps.');
+  if (legacyDenied) deny('the existing strict-finance allow-list does not admit this provider.');
+  let authorization;
+  try {
+    authorization = await paidCallApproval.authorize({
+      provider: String(o.providerId || ''), model: String(request.model || ''),
+      runId, agentId, signal,
+      chargeBoundVerified: quote.verified, maxChargeUsd: quote.usd, capRemainingUsd,
+      reserve: (amount, requestId) => budget.reservePaidCall(
+        runId, agentId, o.spentUsd || 0, Date.now(), amount, requestId, o.runCapUsd
+      )
+    });
+  } catch (error) {
+    observe(false);
+    throw error;
+  }
+  observe(true);
+  return Object.assign(authorization, { chargeBound: quote });
+}
+function withStandalonePaidApproval(provider, metadata) {
+  const meta = metadata || {};
+  let spentUsd = Number(meta.spentUsd) || 0;
+  return withPaidCallApproval(provider, {
+    authorize: context => authorizeStandalonePaidCall(Object.assign({}, meta, context, { spentUsd })),
+    shouldEnforce: () => financeMigration.mode().mode === 'deny-list',
+    spentUsd: () => spentUsd,
+    runCapUsd: meta.runCapUsd,
+    cost: meta.cost,
+    isUnmetered: meta.isUnmetered,
+    onDispatch: ({ approval, request }) => {
+      const receipt = { id: 'paid-call-' + approval.requestId, model: request.model };
+      beginPaidSpendReceipt(receipt.id, meta.agentId, meta.providerId, receipt.model, meta.runCapUsd);
+      return receipt;
+    },
+    onUncertain: ({ dispatchContext }) => {
+      try {
+        if (typeof meta.onUncertain === 'function') meta.onUncertain();
+      } finally {
+        ledger.markRunUnsettled(dispatchContext.id);
+      }
+    },
+    onReconciled: (actual, receipt) => ledger.recordStrict({
+      runId: receipt.id, agentId: meta.agentId, turns: 0, usd: actual.usd,
+      tokens: (actual.tokensIn || 0) + (actual.tokensOut || 0), model: receipt.model, unmetered: false
+    }),
+    onSettled: actual => {
+      spentUsd += actual.usd || 0;
+      if (typeof meta.onReconciled === 'function') meta.onReconciled(actual);
+    }
+  });
+}
+function beginPaidSpendReceipt(runId, agentId, provider, model, runCapUsd) {
+  const health = ledger.health();
+  if (!health.complete || !health.durable
+      || !ledger.beginRunStrict(runId, agentId, { provider, model, runCapUsd })) {
+    throw Object.assign(new Error('Paid call blocked: durable spend accounting is unavailable. No provider request was sent.'), { code: 'paid_call_blocked' });
+  }
+}
 const qDeploymentModule = require('./q-deployments.js');
 const qDeploymentStore = makeDurableJsonStore({
   fs, path, fileFor: () => path.join(WORKSPACES, 'q-directive-deployments.json'),
@@ -10453,6 +10650,8 @@ function startGenericChannel(id, token, key, model, agentCfg) {
   };
   if (id === 'slack') {
     adapterOpts.token = token;   // combined "xoxb-… xapp-…" — slack.js splits by prefix
+    adapterOpts.allowedChats = [SLACK_BUDGET_REVIEW_CHANNEL_ID];
+    adapterOpts.requireMention = chatId => String(chatId) !== SLACK_BUDGET_REVIEW_CHANNEL_ID;
     adapterOpts.WebSocketImpl = (typeof WebSocket !== 'undefined' ? WebSocket : undefined);
     adapterOpts.fetch = (input, init) => {
       if (slackHalt.halted()) throw new Error('Slack is paused by E-STOP.');
@@ -10472,7 +10671,7 @@ function startGenericChannel(id, token, key, model, agentCfg) {
   }
   const wired = wireChannel(desc, {
     hub: {
-      runOnce: runOnce, store: channelStore,
+      runOnce: runOnce, store: channelStore, isShipHalted: () => shipHalt.halted(),
       historyFor: (streamId) => transcriptStore.reconstruct(streamId, { limit: 100 }),
       secrets: () => {
         const r = (channelSecrets && channelSecrets[id]) || {};
@@ -10484,6 +10683,15 @@ function startGenericChannel(id, token, key, model, agentCfg) {
       persona: channelPersona(desc.label), classify: Classify.isTaskDirective, redact: redact, emit: chanEmit,
       newId: () => crypto.randomUUID(), now: () => Date.now(), maxMessageLength: desc.maxMessageLength,
       authorizeSlackAgent: id === 'slack' ? slackAgentAuthority : undefined,
+      budgetReviewChannelId: id === 'slack' ? SLACK_BUDGET_REVIEW_CHANNEL_ID : undefined,
+      budgetReviewReady: id === 'slack' ? () => {
+        const ownerId = String((channelSecrets && channelSecrets.slack && channelSecrets.slack.ownerId) || '');
+        const slack = genericChannels.slack;
+        return !!ownerId && !!(slack && slack.adapter && slack.adapter._internals
+          && String(slack.adapter._internals.owner || '') === ownerId);
+      } : undefined,
+      onBudgetReview: id === 'slack' ? commitBudgetRequestReview : undefined,
+      onPaidCallReview: id === 'slack' ? commitPaidCallReview : undefined,
       fixedAgentId: id === 'slack' ? (record.agentId || 'agent') : undefined,
       askConsent: id === 'slack' ? channelAskConsent : undefined,
       resolveConsent: id === 'slack' ? channelResolveConsent : undefined,
@@ -10597,7 +10805,7 @@ async function startSlackAgentBot(botId) {
   const desc = channelRegistry.get('slack');
   const wired = wireChannel(desc, {
     hub: {
-      runOnce, store: botStore,
+      runOnce, store: botStore, isShipHalted: () => shipHalt.halted(),
       historyFor: streamId => transcriptStore.reconstruct(streamId, { limit: 100 }),
       secrets: () => {
         const r = recOf();
@@ -10967,6 +11175,7 @@ async function handleExecutionCleanup(req, res) {
 const groupSessions = require('./group-sessions.js').makeGroupSessions({
   fs, path, root: WORKSPACES, now: () => Date.now(), id: () => crypto.randomUUID(),
   log: message => console.warn('[groups]', message),
+  isShipHalted: () => shipHalt.halted(),
   isBusy: agentId => [...runsMeta.values()].some(r => r.agentId === agentId),
   roster: () => [...agentRoster].map(([id, a]) => ({ id, name: a.name, model: a.model, provider: a.provider })),
   readFile: async (agentId, rel) => {
@@ -11555,6 +11764,8 @@ const ROUTES = [
   { m: 'POST', exact: '/api/remote/revoke', h: handleRemoteRevoke },
   { m: 'POST', exact: '/api/remote/device', h: handleRemoteDevice },    // one phone: ALWAYS ASK, or the desk's own permissions  // forget a phone; its sessions end at once
   { m: 'POST', exact: '/api/budget/caps', h: handleBudgetCaps },
+  { m: 'POST', exact: '/api/budget/request', h: handleBudgetRequest },
+  { m: 'POST', exact: '/api/budget/request/review', h: handleBudgetRequestReview },
   { m: 'POST', exact: '/api/budget/resume', h: handleBudgetResume },
   { m: 'POST', exact: '/api/budget/settle', h: handleBudgetSettle },   // the Commander books an interrupted run's real charge (SPENDING LIMITS)
   { m: 'GET', exact: '/api/fallback/chain', h: handleFallbackStatus },
@@ -12465,7 +12676,7 @@ function getSampleHub() {
   sampleHub = makeChannelHub({
     channel: 'sample', maxMessageLength: 4000, agentPrefix: 'smp_', textBatchWaitMs: 0,
     ownerSurface: true,   // the Commander's own sample-crate route behind the launch token
-    runOnce: runOnce, store: channelStore,
+    runOnce: runOnce, store: channelStore, isShipHalted: () => shipHalt.halted(),
     historyFor: (streamId) => transcriptStore.reconstruct(streamId, { limit: 100 }),
     /* THE SAMPLE IS UNADDRESSED, EVERY TIME. This route's whole claim is "a REAL run on the REAL UNADDRESSED
        dispatch path" — the FILTER/SPLITTER must sort it. The hub's ordinary chat→agent bookkeeping saved a
@@ -12760,7 +12971,7 @@ function makeTriggerHub(hooks) {
     channel: 'trigger', maxMessageLength: 4000, agentPrefix: 'trg_', textBatchWaitMs: 0,
     // no chat senders: runs keep the owner-configured line's posture; a payload's /commands are refused (no owner)
     untrustedSenders: false,
-    runOnce: runOnce,
+    runOnce: runOnce, isShipHalted: () => shipHalt.halted(),
     // the channel store for chat/outbox bookkeeping, but per-agent TURN HISTORY is this fire's own (hooks.turns): a
     // trigger fire is one standalone job, so a later fire's hops never inherit an earlier fire's handoffs
     store: new Proxy(channelStore, { get: (t, k) => k === 'loadHistory' ? (agentId) => hooks.turns(agentId).slice(-40)
@@ -13046,15 +13257,32 @@ async function stationOneShot(prompt, tag, failLead) {
   if (timer && timer.unref) timer.unref();
   stationOneShots.add(ctrl);
   let out = '', usage = null, usd = 0, tokens = 0, cost = null;
+  const callRunId = tag + '-' + crypto.randomUUID();
+  let ledgerBooked = false;
+  let uncertainPaidDispatch = false;
   // book whatever usage arrived — on a timeout or a provider error too: those tokens were billed (sweep 2026-10-02)
   const book = () => {
     if (!usage || !cost) return;
     try { const c = cost.reconcile(usage, cfg.model); usd = c.usd || 0; tokens = (c.tokensIn || 0) + (c.tokensOut || 0); } catch (e) { failNote(tag + '.reconcile', e); return; }
-    if (usd) { try { ledger.record({ runId: tag + '-' + crypto.randomUUID(), agentId: 'station', turns: 0, usd, tokens, model: cfg.model, unmetered: !!((getProviderProfile(providerId) || {}).unmetered) }); } catch (e) { failNote(tag + '.ledger', e); } }
+    if (usd && !ledgerBooked && !uncertainPaidDispatch) {
+      try { ledger.record({ runId: callRunId, agentId: 'station', turns: 0, usd, tokens, model: cfg.model, unmetered: !!((getProviderProfile(providerId) || {}).unmetered) }); ledgerBooked = true; }
+      catch (e) { failNote(tag + '.ledger', e); }
+    }
   };
   try {
-    const provider = await providerForRunConfig(cfg, reasoningEffort);
-    cost = makeCostEngine({ priceOf: provider.priceOf });
+    const rawProvider = await providerForRunConfig(cfg, reasoningEffort);
+    cost = makeCostEngine({ priceOf: rawProvider.priceOf });
+    const provider = withStandalonePaidApproval(rawProvider, {
+      providerId, baseUrl: cfg.baseUrl, runId: callRunId, agentId: 'station', cost,
+      isUnmetered: () => !!((getProviderProfile(providerId) || {}).unmetered)
+        || strictFinance.isVerifiedZeroCostProvider(providerId, cfg.baseUrl),
+      onUncertain: () => { uncertainPaidDispatch = true; },
+      onReconciled: actual => {
+        usd = actual.usd || 0;
+        tokens = (actual.tokensIn || 0) + (actual.tokensOut || 0);
+        ledgerBooked = true;
+      }
+    });
     for await (const ev of provider.stream({ model: cfg.model, stream: true, signal: ctrl.signal, reasoningEffort,
       messages: [{ role: 'system', content: prompt.system }, { role: 'user', content: prompt.user }] })) {
       if (ev && ev.type === 'text') out += ev.delta;
@@ -13272,7 +13500,7 @@ async function handleStepTestId(req, res, gm) {
   stepTestJson(res, r);
 }
 
-/* ---- GET /api/budget/status — the live spend pools (day + global) vs their caps, plus session resume headroom.
+/* ---- GET /api/budget/status — the live spend pools vs their caps, plus session resume headroom.
    Read-only; safe to poll for the budget HUD. The ledger + in-flight tallies back it, so it survives restarts. ---- */
 function handleBudgetStatus(req, res) {
   const accounting = ledger.health();
@@ -13292,11 +13520,18 @@ function handleBudgetStatus(req, res) {
     strictFinance: strictFinance.status(ledger, now),
     caps: {
       perRun: effectiveCaps.perRun, perAgent: effectiveCaps.perAgent,
-      perDay: effectiveCaps.perDay, global: effectiveCaps.global
+      perDay: effectiveCaps.perDay, perWeek: effectiveCaps.perWeek,
+      perMonth: effectiveCaps.perMonth, global: effectiveCaps.global
     },
     pools: governor.caps,                             // the governor's own {agent,day,global} view, kept honestly
     saved: Object.assign({}, budgetOverrides),        // only the keys the user explicitly saved
-    envDefaults: { perRun: BUDGET_CAPS.perRun, perAgent: BUDGET_CAPS.perAgent, perDay: BUDGET_CAPS.perDay, global: BUDGET_CAPS.global },
+    requests: budgetRequests.map(request => Object.assign({}, request)),
+    requestsAvailable: budgetStateWritable,
+    requestsError: budgetStateWritable ? null : 'budget request storage is unreadable; repair it before review',
+    envDefaults: {
+      perRun: BUDGET_CAPS.perRun, perAgent: BUDGET_CAPS.perAgent, perDay: BUDGET_CAPS.perDay,
+      perWeek: BUDGET_CAPS.perWeek, perMonth: BUDGET_CAPS.perMonth, global: BUDGET_CAPS.global
+    },
     perRun: effectiveCaps.perRun,                     // back-compat: pre-existing flat field kept
     // Issue #53: the default a StarNet-credit run reserves (and stops at) while PER RUN is 0. Null on a station with
     // no managed credits wired — nothing to govern, so the Budget panel says nothing about it.
@@ -13559,7 +13794,7 @@ async function handleCreditsUnlink(req, res) {
   const ok = r.ok !== false;
   return creditsJson(res, ok ? 200 : 500, { ok, unlinked: ok, configured: credits.configured(), error: ok ? undefined : r.error });
 }
-/* ---- POST /api/budget/caps { perRun?, perAgent?, perDay?, global? } — set one or more USD caps. Each value:
+/* ---- POST /api/budget/caps { perRun?, perAgent?, perDay?, perWeek?, perMonth?, global? } — set one or more USD caps. Each value:
    a positive number = a real cap; 0 (or "0") = NO CAP (ungoverned) — an explicit saved choice; null / "" = CLEAR
    the override so that key falls back to its env default. Strictly validated (finite, >= 0, sane ceiling), persisted
    durably, and applied LIVE to the governor (no restart). Additive: leaves env-only setups untouched until saved. ---- */
@@ -13568,10 +13803,130 @@ async function handleBudgetCaps(req, res) {
   let body; try { body = JSON.parse(await readBody(req, 4096)) || {}; } catch (e) { return json(400, { error: 'bad json' }); }
   const v = budgetCaps.validateOverridesPatch(body, budgetOverrides);   // pure: strict parse + merge onto current
   if (!v.ok) return json(400, { error: v.error });
-  budgetOverrides = v.overrides;
-  saveBudgetOverrides();
+  try { saveBudgetState(v.overrides); }
+  catch (error) { return json(500, { error: 'budget caps could not be saved durably: ' + error.message }); }
   applyBudgetCaps();   // live, no restart
   return handleBudgetStatus(req, res);   // echo the fresh status so the UI repaints from one round-trip
+}
+/* ---- POST /api/budget/request {scope, amountUsd, task, reason} — durable proposal only; never changes a cap. ---- */
+async function handleBudgetRequest(req, res) {
+  const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  if (!budgetStateWritable) return json(503, { ok: false, error: 'budget request storage is unreadable; repair it before submitting requests' });
+  let body; try { body = JSON.parse(await readBody(req, 8192)) || {}; } catch (_) { return json(400, { ok: false, error: 'bad json' }); }
+  const scope = String(body.scope || '').trim();
+  if (!BUDGET_CAP_KEYS.includes(scope)) return json(400, { ok: false, error: 'scope must be one of ' + BUDGET_CAP_KEYS.join(', ') });
+  const amountUsd = (typeof body.amountUsd === 'string' && body.amountUsd.trim() !== '') ? Number(body.amountUsd.replace(/^\s*\$/, '').trim()) : body.amountUsd;
+  if (typeof amountUsd !== 'number' || !Number.isFinite(amountUsd) || amountUsd <= 0 || amountUsd > budgetCaps.CAP_MAX) {
+    return json(400, { ok: false, error: 'amountUsd must be a positive number no greater than $' + budgetCaps.CAP_MAX.toLocaleString() });
+  }
+  const requestedAmount = Math.round(amountUsd * 1e6) / 1e6;
+  if (requestedAmount === 0) return json(400, { ok: false, error: 'amountUsd is too small to represent at micro-dollar precision' });
+  const task = String(body.task || '').trim(), reason = String(body.reason || '').trim();
+  if (!task || task.length > 200 || /[\u0000-\u001f\u007f]/.test(task)) return json(400, { ok: false, error: 'task is required (1-200 printable characters)' });
+  if (!reason || reason.length > 1000 || /[\u0000-\u001f\u007f]/.test(reason)) return json(400, { ok: false, error: 'reason is required (1-1000 printable characters)' });
+  const currentCap = effectiveCaps[scope];
+  if (typeof currentCap !== 'number' || requestedAmount === currentCap) {
+    return json(409, { ok: false, error: 'the requested amount must change the current ' + scope + ' cap', code: 'no_change' });
+  }
+  if (budgetRequests.filter(request => request.status === 'pending').length >= 100) {
+    return json(409, { ok: false, error: 'too many pending budget requests; Q must review existing requests first' });
+  }
+  const request = {
+    id: crypto.randomUUID(), scope, amountUsd: requestedAmount,
+    task, reason, requestedAt: Date.now(), status: 'pending', reviewedAt: null, reviewedBy: null, reviewChannelId: null
+  };
+  const nextRequests = budgetRequests.concat(request);
+  while (nextRequests.length > 200) {
+    const oldestReviewed = nextRequests.findIndex(row => row.status !== 'pending');
+    if (oldestReviewed < 0) return json(409, { ok: false, error: 'budget request history is full; Q must review requests before more can be submitted' });
+    nextRequests.splice(oldestReviewed, 1);
+  }
+  try { saveBudgetState(undefined, nextRequests); }
+  catch (error) { return json(500, { ok: false, error: 'budget request could not be saved durably: ' + error.message }); }
+  return json(201, { ok: true, request, requests: budgetRequests.map(row => Object.assign({}, row)) });
+}
+/* A local UI action may only request a Q decision. The durable decision comes from Q's paired Slack identity in
+   #mailpod; agents, browser requests and channel text from anyone else cannot apply a cap. */
+function commitBudgetRequestReview(review) {
+  const ownerId = String((channelSecrets && channelSecrets.slack && channelSecrets.slack.ownerId) || '');
+  if (!review || review.channelId !== SLACK_BUDGET_REVIEW_CHANNEL_ID || !ownerId
+      || String(review.userId || '') !== ownerId || !['approve', 'deny'].includes(review.decision)) {
+    return { ok: false, terminal: true, error: 'Only Q’s verified Slack identity in #mailpod can review a budget request.' };
+  }
+  if (!budgetStateWritable) return { ok: false, error: 'Budget request storage is unreadable; repair it before reviewing requests.' };
+  const index = budgetRequests.findIndex(request => request.id === String(review.requestId || ''));
+  if (index < 0) return { ok: false, terminal: true, error: 'Budget request not found; no change was applied.' };
+  const request = budgetRequests[index];
+  if (request.status !== 'pending') return { ok: false, terminal: true, error: 'Budget request was already reviewed; no further change was applied.' };
+  let nextCaps = budgetOverrides;
+  if (review.decision === 'approve') {
+    const currentCap = effectiveCaps[request.scope];
+    if (typeof currentCap !== 'number' || request.amountUsd === currentCap) {
+      return { ok: false, terminal: true, error: 'The requested cap is stale; update or deny the proposal.' };
+    }
+    const changed = budgetCaps.validateOverridesPatch({ [request.scope]: request.amountUsd }, budgetOverrides);
+    if (!changed.ok) return { ok: false, terminal: true, error: changed.error };
+    nextCaps = changed.overrides;
+  }
+  const nextRequests = budgetRequests.slice();
+  nextRequests[index] = Object.assign({}, request, {
+    status: review.decision === 'approve' ? 'approved' : 'denied',
+    reviewedAt: Date.now(), reviewedBy: ownerId, reviewChannelId: SLACK_BUDGET_REVIEW_CHANNEL_ID
+  });
+  try { saveBudgetState(nextCaps, nextRequests); }
+  catch (error) { return { ok: false, error: 'Budget review could not be saved durably: ' + error.message }; }
+  if (review.decision === 'approve') applyBudgetCaps();
+  return { ok: true };
+}
+function commitPaidCallReview(review) {
+  const ownerId = String((channelSecrets && channelSecrets.slack && channelSecrets.slack.ownerId) || '');
+  const slack = genericChannels.slack;
+  const pairedOwner = String(slack && slack.adapter && slack.adapter._internals
+    ? slack.adapter._internals.owner || '' : '');
+  if (!review || review.channelId !== SLACK_BUDGET_REVIEW_CHANNEL_ID || !ownerId || pairedOwner !== ownerId
+      || String(review.userId || '') !== ownerId || !['approve', 'deny'].includes(review.decision)) {
+    return { ok: false, terminal: true, error: 'Only Q’s verified Slack identity in #mailpod can review a paid call.' };
+  }
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(review.requestId || ''))
+      || !/^[A-Za-z0-9._-]{1,80}$/.test(String(review.runId || ''))
+      || !/^[A-Za-z0-9._-]{1,80}$/.test(String(review.agentId || ''))
+      || !/^[A-Za-z0-9._-]{1,80}$/.test(String(review.provider || ''))
+      || !/^[A-Za-z0-9._:/-]{1,160}$/.test(String(review.model || ''))
+      || typeof review.maxChargeUsd !== 'number' || !Number.isFinite(review.maxChargeUsd) || review.maxChargeUsd <= 0) {
+    return { ok: false, terminal: true, error: 'Paid-call review details are invalid; no dispatch was authorized.' };
+  }
+  return { ok: true };
+}
+/* ---- POST /api/budget/request/review {id, decision, confirm:true} — asks Q to decide in Slack. ---- */
+async function handleBudgetRequestReview(req, res) {
+  const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+  if (!budgetStateWritable) return json(503, { ok: false, error: 'budget request storage is unreadable; repair it before reviewing requests' });
+  let body; try { body = JSON.parse(await readBody(req, 4096)) || {}; } catch (_) { return json(400, { ok: false, error: 'bad json' }); }
+  if (body.confirm !== true || !['approve', 'deny'].includes(body.decision)) {
+    return json(400, { ok: false, error: 'confirm the request and choose approve or deny' });
+  }
+  const request = budgetRequests.find(row => row.id === String(body.id || ''));
+  if (!request) return json(404, { ok: false, error: 'budget request not found' });
+  if (request.status !== 'pending') return json(409, { ok: false, error: 'budget request was already reviewed' });
+  const slack = genericChannels.slack;
+  if (!slack || !genericStatus.slack || !genericStatus.slack.connected || !slack.hub
+      || typeof slack.hub.requestBudgetReview !== 'function') {
+    return json(503, { ok: false, error: 'Q budget review requires the verified Slack connection; no decision was recorded' });
+  }
+  let review;
+  try { review = await slack.hub.requestBudgetReview(Object.assign({}, request, { requestedDecision: body.decision })); }
+  catch (error) {
+    console.error('[budget-review] Could not start Slack review:', error.message);
+    return json(503, { ok: false, error: 'Slack budget review could not be started; no decision was recorded' });
+  }
+  if (!review || review.ok !== true) return json(503, {
+    ok: false, error: (review && review.error) || 'Slack budget review could not be started; no decision was recorded'
+  });
+  return json(202, {
+    ok: true, status: 'awaiting_q_slack', expiresAt: review.expiresAt,
+    request: Object.assign({}, request),
+    message: 'A review request was sent to #mailpod. Only Q’s verified Slack identity can approve or deny it.'
+  });
 }
 function handleApiSession(req, res) {
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -13628,13 +13983,15 @@ async function handleRealtimeSession(req, res) {
   res.writeHead(out.status, { 'Content-Type': out.contentType, 'Cache-Control': 'no-store' });
   res.end(out.body);
 }
-/* ---- POST /api/budget/resume { scope } — the one-click "keep going" after a SOFT pool cap is hit: grant another
-   base-cap of headroom to that scope for the rest of the session. scope ∈ {day, global}. ---- */
+/* ---- POST /api/budget/resume { scope } — grant additional session headroom after the Commander approves.
+   scope ∈ {day, week, month, global}. ---- */
 async function handleBudgetResume(req, res) {
   const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
   let body; try { body = JSON.parse(await readBody(req, 4096)) || {}; } catch (e) { return json(400, { error: 'bad json' }); }
   const scope = String(body.scope || '').trim();
-  if (scope !== 'day' && scope !== 'global') return json(400, { error: 'scope must be "day" or "global"' });
+  if (!['day', 'week', 'month', 'global'].includes(scope)) {
+    return json(400, { error: 'scope must be "day", "week", "month", or "global"' });
+  }
   const cap = budget.resume(scope);
   if (cap == null) {
     // resume never adds headroom over spend it cannot see — say THAT, not "not governed"
@@ -13895,7 +14252,9 @@ async function handleConfigImport(req, res) {
 
   if (want('budget')) {
     const v = budgetCaps.cleanOverrides(sec.budget || {});
-    budgetOverrides = v; saveBudgetOverrides(); applyBudgetCaps(); applied.push('budget');
+    try { saveBudgetState(v, budgetRequests); }
+    catch (error) { return json(500, { ok: false, applied, error: 'budget import could not be saved durably: ' + error.message }); }
+    applyBudgetCaps(); applied.push('budget');
   }
   if (want('fallback')) {
     const models = (sec.fallback && Array.isArray(sec.fallback.models)) ? fallbackChain.cleanChain(sec.fallback.models) : [];
@@ -13964,7 +14323,10 @@ async function handleConfigReset(req, res) {
   let body; try { body = JSON.parse(await readBody(req, 4096)) || {}; } catch (e) { return json(400, { error: 'bad json' }); }
   const section = String(body.section || '').trim();
   switch (section) {
-    case 'budget': budgetOverrides = {}; saveBudgetOverrides(); applyBudgetCaps(); break;
+    case 'budget':
+      try { saveBudgetState({}, budgetRequests); }
+      catch (error) { return json(500, { ok: false, section, error: 'budget reset could not be saved durably: ' + error.message }); }
+      applyBudgetCaps(); break;
     case 'fallback': fallbackSaved = null; saveFallbackChain(); break;
     case 'roster': agentRoster.clear(); saveAgentRoster(); break;
     case 'dossier': commanderDossier.set(''); break;
@@ -13999,7 +14361,7 @@ async function handleConfigReset(req, res) {
    var locks it (so the UI can gray it out honestly). POST persists overrides (env-locked knobs ignore the write).
    Saved values apply at NEXT BOOT (they feed the boot-frozen constants) — the UI discloses this. ---- */
 const RUNTIME_KNOB_DEFS = [
-  { key: 'maxIters', env: 'MAX_ITERS', def: 0, min: 0, max: 200 },
+  { key: 'maxIters', env: 'MAX_ITERS', def: 4, min: 0, max: 200 },
   { key: 'maxConcurrentAgents', env: 'MAX_CONCURRENT_AGENTS', def: 10, min: 0, max: 32 },
   { key: 'consentTimeoutMs', env: 'CONSENT_TIMEOUT_MS', def: 120000, min: 5000, max: 600000 },
   { key: 'cronTickMs', env: 'CRON_TICK_MS', def: 60000, min: 5000, max: 600000 }
@@ -15343,7 +15705,7 @@ function handleCronArm(req, res) {
       try { saveCronHalted(false); }
       catch (e) { return json(500, { error: 'could not persist the cron unhalt: ' + ((e && e.message) || e) }); }
       cronHalted = false;
-      pluginRuntime.setJobsPaused(strictFinance.enabled());
+      pluginRuntime.setJobsPaused(shipHalt.halted() || strictFinance.enabled());
     }
     cronArmed = want;                                  // live in-memory state (GET /api/cron reflects this)
     if (want) armCron(); else disarmCron();            // start/stop the live tick NOW — a due job fires within one tick
@@ -16065,6 +16427,7 @@ async function runWorkshopShift(agentId, opts) {
   const o = opts || {};
   const id = String(agentId || '');
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(id)) return { fired: false, reason: 'bad-agent' };
+  if (shipHalt.halted()) return { fired: false, reason: 'station-halted' };
   // SHIFT HEALTH (2026-07-15 UX audit): every exit path records an honest lastShift outcome in the durable
   // store, so the away card can distinguish "waiting" from "broken" — the old behavior was total silence
   // (a keyless station no-op'd every 6h forever while the toggle read ON). Best-effort, never blocks the shift.
@@ -16112,6 +16475,12 @@ async function runWorkshopShift(agentId, opts) {
     // queue-slot backstop: if this shift's run.end never flowed through cronEmitNotify (caller-supplied emit),
     // drain its work-item here. Idempotent with the cronEmitNotify settle — first one wins.
     try { settleCronWorkitem(runId, threw ? null : 'done'); } catch (_) {}
+  }
+
+  if (threw && threw.code === 'SHIP_HALTED') {
+    await workshopStore.releaseClaim(id, runId);
+    noteShift({ reason: 'station-halted' });
+    return { fired: false, reason: 'station-halted' };
   }
 
   // VALIDATE the manifest against the real files. Only a proven manifest emits workshop.built (truthful telemetry).
@@ -18523,6 +18892,7 @@ async function handleAgentSkillAllow(req, res) {
 
 /* ------------------------------- the run endpoint ------------------------------- */
 async function handleRun(req, res) {
+  if (shipHalt.halted()) return respondJson(res, 409, { ok: false, error: 'The station is stopped; explicitly resume before starting a run.' });
   let body;
   try { body = JSON.parse(await readBody(req, 2 << 20, res)); }
   catch (e) { if (res.headersSent) return; res.writeHead(400); return res.end('bad json'); }   // over-limit already answered 413
@@ -18976,6 +19346,9 @@ const hostLiveRuns = new Map();   // runId -> { agentId, startedAt, source }
    handle, so a stop by id ends it the same way its owner's own abort would (the owner still sees the run end). */
 const runStopHandles = new Map();   // runId -> AbortController
 async function runOnceTracked(o) {
+  if (shipHalt.halted()) {
+    throw Object.assign(new Error('The station is stopped; explicitly resume before starting a run.'), { code: 'SHIP_HALTED' });
+  }
   const rid = o && o.runId ? String(o.runId) : '';
   // a DELEGATED worker (parentRunId / its own o.steer) is not given one: the subagent manager owns its stop (interrupt,
   // cancelChildren) and it reads steering from its own generation-bound buffer — a desk STOP/STEER by its id would bypass
@@ -19346,16 +19719,20 @@ async function runOnceCore(o) {
   // A metered run (BYOK-shaped, real $ cost) reserves its per-run cap against the managed account BEFORE the
   // model is called; unused headroom refunds at settle. Codex/unmetered runs never touch managed credit. When
   // credits aren't configured, credits.beginRun() is an inert byok pass-through — zero behaviour change.
-  // The per-run cap the loop enforces (o.maxCostUsd override, else the Balanced perRun; 0/∞ => ungoverned).
+  // The per-run cap the loop enforces (caller ceilings may narrow, not override, a station cap).
   // An UNMETERED (OAuth-subscription) run skips the default per-run $ cap: its "spend" is a token estimate
   // against a flat subscription, so stopping it at $N stops it at an imaginary number (2026-07-23, Andrew-
   // approved). An EXPLICIT caller cap (o.maxCostUsd — e.g. a delegated worker's perWorker) is still honored.
-  let runCapUsd = (o.maxCostUsd > 0 && isFinite(o.maxCostUsd)) ? o.maxCostUsd
-    : (providerUnmetered ? Infinity
-    : ((effectiveCaps.perRun > 0 && isFinite(effectiveCaps.perRun)) ? effectiveCaps.perRun : Infinity));
+  let runCapUsd = budgetCaps.lineRunCapUsd(
+    budgetCaps.runCapUsd(effectiveCaps.perRun, o.maxCostUsd, providerUnmetered), o.ceilingUsd, providerUnmetered);
   let runCapIsBalance = false;   // managed admission: the ceiling IS the reported StarNet balance (set below)
-  // o.ceilingUsd (a line hop: what is left of the line's $ ceiling) only ever LOWERS the cap (QA 2026-10-02)
-  if (!providerUnmetered && typeof o.ceilingUsd === 'number' && isFinite(o.ceilingUsd) && o.ceilingUsd >= 0 && !(runCapUsd <= o.ceilingUsd)) runCapUsd = Math.max(0.01, o.ceilingUsd);
+  // Zero line headroom is a real ceiling, not the managed-credit "no cap selected" sentinel.
+  if (!providerUnmetered && runCapUsd === 0) {
+    emit('agent.run.start', { agentId, runId, trigger, model, ...runStartExtra });
+    emit('agent.run.error', { agentId, runId, transient: false, message: 'The line has no spending headroom left for this run.' });
+    emit('agent.run.end', { agentId, runId, reason: 'budget', budgetScope: 'run', budgetCapUsd: 0, turns: 0, usd: 0 });
+    return;
+  }
   // Same rule as o.maxCostUsd for the TURN budget: an explicit caller cap (o.maxIters -- e.g. a delegated
   // worker's ORCH_WORKER_MAX_ITERS) is honored, but may only LOWER the ceiling. Without this the value
   // orchestration.js has always passed was silently dropped and every worker ran the lead's full budget.
@@ -20583,7 +20960,6 @@ async function runOnceCore(o) {
       if (warm) {
         activePrimaryKey = warm;
         provider = selectProvider({ provider: providerId, fetch: globalThis.fetch, key: warm, baseUrl, reasoningEffort });
-        auxVisionProvider = provider;
         ordered.splice(ordered.indexOf(warm), 1);
         ordered.push(runKey);   // the cooling primary becomes the LAST resort rather than the first try
       }
@@ -20624,6 +21000,9 @@ async function runOnceCore(o) {
     const fbManaged = credits.configured() && !fbUnmetered && (fbProviderId === 'starnet' || !!CREDITS_URL);
     // A fallback cannot borrow a reservation from another payer or spend managed credit without admission.
     if (fbManaged !== managedRun) continue;
+    const fbCapUsd = Math.min(runCapUsd, budgetCaps.lineRunCapUsd(
+      budgetCaps.runCapUsd(effectiveCaps.perRun, o.maxCostUsd, fbUnmetered), o.ceilingUsd, fbUnmetered));
+    if (fbCapUsd === 0) continue;
     let fbProvider;
     if (providerUsesCodex(fbProviderId)) {
       fbProvider = selectProvider({ provider: fbProviderId, fetch: globalThis.fetch, tokenProvider: ensureCodexAccessToken, renewToken: forceRefreshCodexAccessToken, baseUrl: fbBaseUrl, reasoningEffort });
@@ -20634,7 +21013,7 @@ async function runOnceCore(o) {
     }
     providerFallbacks.push({ provider: fbProvider, providerId: fbProviderId, model: fbModel, credKey: fbKey || null, cost: makeCostEngine({ priceOf: fbProvider.priceOf }),
       unmetered: fbUnmetered,
-      maxCostUsd: Math.min(runCapUsd, (o.maxCostUsd > 0 && isFinite(o.maxCostUsd)) ? o.maxCostUsd : fbUnmetered ? Infinity : (effectiveCaps.perRun > 0 ? effectiveCaps.perRun : Infinity)),
+      maxCostUsd: fbCapUsd,
       maxUnpricedTokens: fbUnmetered ? Infinity : CAPS.maxUnpricedTokens });
   }
   const fallbacks = rotationFallbacks
@@ -20740,6 +21119,70 @@ async function runOnceCore(o) {
   // per-run limit it started with, so an interrupted run can be settled by the Commander from the right dashboard.
   const runReceiptMeta = () => ({ provider: providerId, model, managed: managedRun, runCapUsd });
   const runBudget = { check: (spentThisRun) => providerUnmetered ? null : budget.check(runId, agentId, spentThisRun, Date.now(), emit, runReceiptMeta) };
+  const authorizePaidCall = async ({ provider: activeProvider, request, model: callModel, spentUsd, runCapUsd: callRunCap, signal: callSignal }) => {
+    const quote = conservativeCatalogChargeBound(activeProvider, request);
+    const now = Date.now();
+    const capRemainingUsd = quote.verified
+      ? budget.remainingPaidUsd(runId, agentId, spentUsd, now, callRunCap)
+      : null;
+    const legacyDenied = strictFinance.enabled()
+      && !strictFinance.isVerifiedZeroCostProvider(activeProviderId, baseUrl);
+    function observeProposal(qApproval) {
+      financeMigration.observe({
+        surface: 'provider', operation: String(activeProviderId || providerId) + ':' + String(callModel || ''),
+        maxChargeUsd: quote.verified ? quote.usd : undefined,
+        capRemainingUsd, qApproval, unpriced: !quote.verified
+      }, legacyDenied ? 'deny' : 'allow', legacyDenied ? strictFinanceMod.CODE : null);
+    }
+    if (!quote.verified) {
+      observeProposal(false);
+      const error = new Error((legacyDenied ? 'Strict finance: ' : 'Paid call blocked: ')
+        + (legacyDenied ? 'the existing strict-finance allow-list does not admit this provider.' : quote.reason + '.')
+        + ' No provider request was sent.');
+      error.code = 'paid_call_blocked';
+      throw error;
+    }
+    if (!Number.isFinite(capRemainingUsd) || quote.usd > capRemainingUsd) {
+      observeProposal(false);
+      const error = new Error((legacyDenied ? 'Strict finance: ' : 'Paid call blocked: ')
+        + (legacyDenied ? 'the existing strict-finance allow-list does not admit this provider.' : 'the conservative maximum charge does not fit within known remaining approved caps.')
+        + ' No provider request was sent.');
+      error.code = 'paid_call_blocked';
+      throw error;
+    }
+    if (legacyDenied) {
+      observeProposal(false);
+      const error = new Error('Paid call blocked: the existing strict-finance allow-list does not admit this provider. No provider request was sent.');
+      error.code = 'paid_call_blocked';
+      throw error;
+    }
+    let authorization;
+    try {
+      authorization = await paidCallApproval.authorize({
+        provider: String(activeProviderId || providerId), model: String(callModel || ''),
+        runId: String(runId), agentId: String(agentId), signal: callSignal || signal,
+        chargeBoundVerified: quote.verified, maxChargeUsd: quote.usd, capRemainingUsd,
+        reserve: (amount, requestId) => budget.reservePaidCall(
+          runId, agentId, spentUsd, Date.now(), amount, requestId, callRunCap
+        )
+      });
+    } catch (error) {
+      observeProposal(false);
+      throw error;
+    }
+    observeProposal(true);
+    return Object.assign(authorization, { chargeBound: quote });
+  };
+  let paidAuxSpentUsd = 0;
+  const paidAuxProvider = withPaidCallApproval(() => provider, {
+    authorize: authorizePaidCall,
+    shouldEnforce: () => financeMigration.mode().mode === 'deny-list',
+    spentUsd: () => paidAuxSpentUsd,
+    runCapUsd,
+    cost: () => cost,
+    isUnmetered: () => providerUnmetered || strictFinance.isVerifiedZeroCostProvider(activeProviderId, baseUrl)
+  });
+  auxVisionProvider = paidAuxProvider;
 
   // a task needs tool calls — refuse a model we KNOW can't call tools, up front, with an actionable message
   // (supportsTools returns null when the catalog is cold, so this never false-refuses a real model).
@@ -21934,6 +22377,9 @@ async function runOnceCore(o) {
         maxUnpricedTokens: (providerUnmetered || usingCodex || usingDeviceOAuth) ? Infinity : CAPS.maxUnpricedTokens
       },
       budget: runBudget, context: ctxMgr, summarize, fallbacks, initialFallback,
+      authorizePaidCall: financeMigration.mode().mode === 'deny-list' ? authorizePaidCall : null,
+      isProviderUnmetered: () => providerUnmetered
+        || strictFinance.isVerifiedZeroCostProvider(activeProviderId, baseUrl),
       microCompaction: !/^(0|false|off|no)$/i.test(String(ENV('COMPACT_MICRO') || '').trim()),   // free elision tier before any paid fold (off: STARNET_COMPACT_MICRO=0)
       // P0.2 credential rotation: the live key + a hook the loop calls as it rotates away from a failed one,
       // so a rate-limit/auth/billing key gets a cooldown (credPool) and isn't tried first next run.
@@ -21944,7 +22390,7 @@ async function runOnceCore(o) {
         if (next) {
           provider = next.provider;
           activeProviderId = next.providerId || activeProviderId;
-          auxVisionProvider = provider;
+          auxVisionProvider = paidAuxProvider;
           if (next.cost) cost = next.cost;
           if (next.model) model = next.model;
           if (typeof next.unmetered === 'boolean') providerUnmetered = next.unmetered;
@@ -22004,6 +22450,7 @@ async function runOnceCore(o) {
     });
       } finally { detachWorkerCascade(); }
     }
+    paidAuxSpentUsd = (result && Number.isFinite(result.usd)) ? result.usd : 0;
     if (result && result.failureStage) execution.recordFailure(result.failureStage, result.failureCode || 'run_failure');
     if (imageTask && result && result.reason === 'done') {
       let clarifying = false;
@@ -22304,7 +22751,7 @@ async function runOnceCore(o) {
   // so it re-qualifies next run.
   if (_auxSpend.has('reflection')) {
     reflectingNow.add(agentId);
-    runReflection({ agentId, runId, messages: result.messages.slice(), provider, model: _auxModel, reasoningEffort: _auxEffort, cost, unmetered: providerUnmetered, origin: memcore.originOf({ trigger: o.trigger, taskSource: o.taskSource }), projectRoot: o.projectRoot || '' }).catch(swallow('aux.reflection.envelope')).finally(() => { reflectingNow.delete(agentId); });
+    runReflection({ agentId, runId, messages: result.messages.slice(), provider: paidAuxProvider, model: _auxModel, reasoningEffort: _auxEffort, cost, unmetered: providerUnmetered, origin: memcore.originOf({ trigger: o.trigger, taskSource: o.taskSource }), projectRoot: o.projectRoot || '' }).catch(swallow('aux.reflection.envelope')).finally(() => { reflectingNow.delete(agentId); });
   }
   if (_auxSpend.has('failure-review')) {
     failReviewingNow.add(agentId);
@@ -22313,25 +22760,25 @@ async function runOnceCore(o) {
       failureStage: execution.failureStage(), failureCode: execution.failureCode(),
       toolTrace: execution.toolTraceList(), recoveryAttempts: execution.recoveryAttempts(),
       uncertainMutations: execution.uncertainMutations(),
-      provider, model: _auxFailModel, reasoningEffort: _auxFailEffort, cost, unmetered: providerUnmetered, projectRoot: o.projectRoot || ''
+      provider: paidAuxProvider, model: _auxFailModel, reasoningEffort: _auxFailEffort, cost, unmetered: providerUnmetered, projectRoot: o.projectRoot || ''
     }).catch(swallow('aux.failreview.envelope')).finally(() => { failReviewingNow.delete(agentId); });
   }
   if (_auxSpend.has('study')) {
     studyingNow.add(agentId);
     const studyDirective = latestUserText(result.messages);   // study the turn that actually ran, attachment or not
-    runStudy({ agentId, runId, messages: result.messages.slice(), directive: studyDirective, provider, model: _auxModel, reasoningEffort: _auxEffort, cost, unmetered: providerUnmetered }).catch(swallow('aux.study.envelope')).finally(() => { studyingNow.delete(agentId); });
+    runStudy({ agentId, runId, messages: result.messages.slice(), directive: studyDirective, provider: paidAuxProvider, model: _auxModel, reasoningEffort: _auxEffort, cost, unmetered: providerUnmetered }).catch(swallow('aux.study.envelope')).finally(() => { studyingNow.delete(agentId); });
   }
   if (_auxSpend.has('threadmine')) {
     threadMiningNow.add(agentId);
-    runThreadMine({ agentId, runId, streamId: o.streamId || '', messages: result.messages.slice(), provider, model: _auxModel, reasoningEffort: _auxEffort, cost, unmetered: providerUnmetered }).catch(swallow('aux.threadmine.envelope')).finally(() => { threadMiningNow.delete(agentId); });
+    runThreadMine({ agentId, runId, streamId: o.streamId || '', messages: result.messages.slice(), provider: paidAuxProvider, model: _auxModel, reasoningEffort: _auxEffort, cost, unmetered: providerUnmetered }).catch(swallow('aux.threadmine.envelope')).finally(() => { threadMiningNow.delete(agentId); });
   }
   if (_auxSpend.has('scout')) {
     scoutingNow = true;
-    runScoutCycle({ runId, agentId, provider, model: _auxModel, reasoningEffort: _auxEffort, cost, unmetered: providerUnmetered }).catch(swallow('aux.scout.envelope')).finally(() => { scoutingNow = false; });
+    runScoutCycle({ runId, agentId, provider: paidAuxProvider, model: _auxModel, reasoningEffort: _auxEffort, cost, unmetered: providerUnmetered }).catch(swallow('aux.scout.envelope')).finally(() => { scoutingNow = false; });
   }
   if (_auxSpend.has('skill-review')) {
     skillReviewingNow.add(agentId);
-    runBackgroundSkillReview({ agentId, runId, messages: result.messages.slice(), provider, model: _auxSkillModel, cost, loadedSkills, managedSkills, unmetered: providerUnmetered }).catch(swallow('aux.skillreview.envelope')).finally(() => { skillReviewingNow.delete(agentId); });
+    runBackgroundSkillReview({ agentId, runId, messages: result.messages.slice(), provider: paidAuxProvider, model: _auxSkillModel, cost, loadedSkills, managedSkills, unmetered: providerUnmetered }).catch(swallow('aux.skillreview.envelope')).finally(() => { skillReviewingNow.delete(agentId); });
   }
   if (process.env.SKYNET_SKILL_REVIEW !== '0' && (_auxDone || _auxFail) && isTask && !internal) {
     // CONSISTENCY LOOP (2026-08-22): park this real task run's review packet (a FAILED one too, 2026-10-01: the
@@ -22340,10 +22787,10 @@ async function runOnceCore(o) {
     // Parked even when the nudge review above already fired: that pass ran before the verdict existed and is
     // blind to it. The verdict pass is the one that knows the work fell short. Bounded LRU + TTL in verdictreview.js;
     // `great` never spends it; taken once; one extra aux pass per rated-short run, a Commander-initiated signal.
-    verdictReview.stash(runId, { agentId, messages: result.messages.slice(), provider, model: _auxSkillModel, cost, loadedSkills, managedSkills, unmetered: providerUnmetered, failed: !_auxDone });
+    verdictReview.stash(runId, { agentId, messages: result.messages.slice(), provider: paidAuxProvider, model: _auxSkillModel, cost, loadedSkills, managedSkills, unmetered: providerUnmetered, failed: !_auxDone });
   }
   if (_auxSpend.has('skill-curator')) {
-    runSkillCurator({ agentId, runId, provider, model: _auxSkillModel, cost, unmetered: providerUnmetered }).catch(swallow('aux.skillcurator.envelope'));
+    runSkillCurator({ agentId, runId, provider: paidAuxProvider, model: _auxSkillModel, cost, unmetered: providerUnmetered }).catch(swallow('aux.skillcurator.envelope'));
   }
 
   // TRUTHFUL TELEMETRY: when the governor holds the ceiling, record WHICH passes yielded. A deferral is NOT an
@@ -22869,20 +23316,10 @@ async function handleQDeployments(req, res) {
 }
 
 async function handleFinanceDirectiveActivation(req, res) {
-  let body;
-  try { body = JSON.parse(await readBody(req, 1 << 16, res)); }
-  catch (_) { if (!res.headersSent) respondJson(res, 400, { ok: false, error: 'Invalid directive request.' }); return; }
-  if (!body || body.confirm !== true || body.title !== 'F-00 Financial Authority Directive'
-      || typeof body.text !== 'string' || !body.text.trim() || body.text.length > 8000) {
-    return respondJson(res, 400, { ok: false, error: 'Confirm the saved F-00 title and text before activation.' });
-  }
-  try {
-    const active = financeDirectiveStore.activate(body.title, body.text);
-    return respondJson(res, 200, { ok: true, active, enforcement: 'existing finance guard remains in force' });
-  } catch (error) {
-    console.error('[finance-directive] Activation failed:', error.message);
-    return respondJson(res, 503, { ok: false, error: 'F-00 activation could not be saved and verified; check its current status.' });
-  }
+  return respondJson(res, 410, {
+    ok: false,
+    error: 'Direct F-00 activation is disabled. Submit or expedite the saved directive through Q deployment for COMMS review and Slack owner approval.'
+  });
 }
 
 // POST /api/autonomy/posture { posture:{ initiative, reach, leashPerDay }, beliefs?:{ known, beliefs } } — the
@@ -23551,6 +23988,13 @@ async function handleLiveDoctor(req, res) {
       } else {
         provider = selectProvider({ provider: providerId, fetch: globalThis.fetch, key, baseUrl, reasoningEffort });
       }
+      const callRunId = 'live-doctor-' + crypto.randomUUID();
+      const cost = makeCostEngine({ priceOf: provider.priceOf });
+      provider = withStandalonePaidApproval(provider, {
+        providerId, baseUrl, runId: callRunId, agentId: agentId || 'station', cost,
+        isUnmetered: () => !!((getProviderProfile(providerId) || {}).unmetered)
+          || strictFinance.isVerifiedZeroCostProvider(providerId, baseUrl),
+      });
       let answered = false;
       for await (const ev of provider.stream({ model, messages: [{ role: 'user', content: 'Reply exactly OK.' }], reasoningEffort, signal: ctrl.signal })) {
         if (ev && ((ev.type === 'text' && ev.delta) || ev.type === 'done')) answered = true;
@@ -23658,7 +24102,8 @@ function haltStatus() {
     nightshift: { halted: nightshift.isHalted(nightshiftState) },
     loops: { halted: !!loopsHalted },
     overseer: { halted: overseer.snapshot().paused, error: overseer.snapshot().error || '' },
-    slack: { halted: slackHalt.halted() }
+    slack: { halted: slackHalt.halted() },
+    ship: shipHalt.status()
   };
   return { halted: Object.values(subsystems).some(s => s.halted), subsystems };
 }
@@ -23690,9 +24135,12 @@ async function handleHaltResume(req, res) {
     armLoops(true);
   });
   attempt('overseer', () => { overseer.resumeReviews(); });
-  attempt('plugins', () => { pluginRuntime.setJobsPaused(strictFinance.enabled()); reloadExtensions().catch((e) => failNote('plugins.resume', e)); });   // E-STOP paused their jobs
   if (Object.keys(errors).length === 0 && !cronHalted && !loopsHalted && !nightshift.isHalted(nightshiftState) && !overseer.snapshot().paused)
     attempt('slack', () => { slackHalt.resume(); });
+  if (Object.keys(errors).length === 0 && !slackHalt.halted())
+    attempt('ship', () => { shipHalt.resume(); });
+  if (Object.keys(errors).length === 0 && !shipHalt.halted())
+    attempt('plugins', () => { pluginRuntime.setJobsPaused(strictFinance.enabled()); reloadExtensions().catch((e) => failNote('plugins.resume', e)); });
   const state = haltStatus();
   const ok = !state.halted && Object.keys(errors).length === 0;
   haltJson(res, ok ? 200 : 503, { ok, ...state, errors });
@@ -23735,6 +24183,13 @@ function handleHalt(req, res) {
   const sampleInflight = (sampleHub && sampleHub._internals) ? sampleHub._internals.inflight : null;
   if (sampleInFlight) sampleInFlight.stopRequested = true;   // its record says STOPPED, never "did not finish cleanly — send it again"
   const halted = killAll(runs, tgInflight, dcInflight, ...genericInflights, ...tgBotInflights, devInflight, stepTest ? stepTest.inflight : null, ...triggerInflights, sampleInflight);   // browser runs + ALL channel hub runs, in one kill (see sidecar/halt.js)
+  let shipHaltPersisted = true;
+  try { shipHalt.halt(); }
+  catch (e) { shipHaltPersisted = false; console.warn('[ship] halt persist failed:', (e && e.message) || e); }
+  for (const active of activeProviderStreams) {
+    active.halted = true;
+    active.controller.abort();
+  }
   let slackHaltPersisted = true;
   try { slackHalt.halt(); }
   catch (e) { slackHaltPersisted = false; console.warn('[slack] halt persist failed:', (e && e.message) || e); }
@@ -23796,7 +24251,7 @@ function handleHalt(req, res) {
   catch (e) { overseerHaltPersisted = false; console.warn('[overseer] stop could not persist:', e.message); }
   try { cronLock.release(); } catch (_) {}  // G4.3: drop any cron lock this process holds so an E-STOP mid-tick never wedges the next tick (standalone halt-block addition; G2 will add connectors.close here)
   res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ halted: halted + phoneAborted, cronAborted, beatAborted, loopAborted, terminalStops, nightshiftHaltPersisted, cronHaltPersisted, loopsHaltPersisted, overseerHaltPersisted, slackHaltPersisted, state: haltStatus() }));   // honest counts + per-subsystem restart-durability receipts
+  res.end(JSON.stringify({ halted: halted + phoneAborted, cronAborted, beatAborted, loopAborted, terminalStops, shipHaltPersisted, nightshiftHaltPersisted, cronHaltPersisted, loopsHaltPersisted, overseerHaltPersisted, slackHaltPersisted, state: haltStatus() }));   // honest counts + per-subsystem restart-durability receipts
 }
 
 // POST /api/channels/telegram/connect { token, key?, model, provider? } — the Messaging tab hands over the
@@ -23988,7 +24443,7 @@ async function handleTelegramBotAdd(req, res) {
   const wasConfigured = !!channelToken('telegram:' + botId, '', prev);
   // Telegram auth proves only the BotFather token. Before saving anything, prove the selected agent's exact
   // provider/model/OAuth path too. This turns the old first-DM surprise into an immediate setup refusal.
-  const runProbe = await probeChannelRunConfig(runConfig, 30000);
+  const runProbe = await probeChannelRunConfig(runConfig, 30000, agentId);
   if (!runProbe.ok) return json(400, {
     error: 'agent provider/model check failed for ' + (ident.name || agentId) + ': ' + runProbe.error,
     code: runProbe.code || 'AGENT_PROVIDER_PROBE_FAILED'
@@ -24863,8 +25318,14 @@ async function handleProviderValidate(req, res) {
     if (id === 'custom' && candidate) {
       const model = String(body.model || (models[0] && models[0].id) || '').trim();
       if (!model) return json({ ok: false, provider: id, reachable: true, credentialVerified: false, error: 'no model is available to validate this key' });
+      const callRunId = 'provider-key-check-' + crypto.randomUUID();
+      const cost = makeCostEngine({ priceOf: provider.priceOf });
+      const guardedProvider = withStandalonePaidApproval(provider, {
+        providerId: id, baseUrl, runId: callRunId, agentId: 'station', cost,
+        isUnmetered: () => strictFinance.isVerifiedZeroCostProvider(id, baseUrl),
+      });
       let answered = false;
-      for await (const ev of provider.stream({ model, messages: [{ role: 'user', content: 'Reply with OK.' }], signal: ctrl.signal })) {
+      for await (const ev of guardedProvider.stream({ model, messages: [{ role: 'user', content: 'Reply with OK.' }], signal: ctrl.signal })) {
         if (ev && ((ev.type === 'text' && ev.delta) || ev.type === 'done')) answered = true;
       }
       if (!answered) return json({ ok: false, provider: id, reachable: true, credentialVerified: false, error: 'the endpoint accepted the request but did not answer' });
@@ -24872,6 +25333,9 @@ async function handleProviderValidate(req, res) {
     }
     return json({ ok: true, provider: id, reachable: true, credentialVerified: true, modelCount: models.length });
   } catch (e) {
+    if (e && e.code === 'SHIP_HALTED') {
+      return json({ ok: false, provider: id, credentialVerified: false, code: e.code, error: e.message });
+    }
     const timedOut = ctrl.signal.aborted;
     // name the network cause (ENOTFOUND / ECONNREFUSED / a TLS failure) — undici's bare "fetch failed" explains nothing (#62)
     const cause = e && e.cause && (e.cause.code || e.cause.message) ? ' (' + String(e.cause.code || e.cause.message).slice(0, 120) + ')' : '';

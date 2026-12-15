@@ -20,8 +20,8 @@ const app = p => fs.readFileSync(path.join(__dirname, '..', 'frontend', 'app', p
   A.ok(/color: \/\^#\[0-9a-f\]\{3,8\}\$\/i\.test\(String\(s\.color/.test(restore), 'rehydrateRoster validates the saved colour inline');
   const reload = (rows, SUITS) => {
     const agents = new Map();
-    new Function('agents', 'agent', 'DATA', 'executionProfileOf', 'agentDocs', 'composeSystemPrompt', 'registerAgent', 'SUITS',
-      treasurer + '\n' + restore + '; rehydrateRoster(' + JSON.stringify(rows) + ');')(agents, { model: 'm' }, { DEFAULT_SKIN: 'default' }, () => 'local', () => {}, () => '', () => {}, SUITS);
+    new Function('agents', 'agent', 'DATA', 'executionProfileOf', 'agentDocs', 'composeSystemPrompt', 'registerAgent', 'SUITS', 'migrateAgentDirective',
+      treasurer + '\n' + restore + '; rehydrateRoster(' + JSON.stringify(rows) + ');')(agents, { model: 'm' }, { DEFAULT_SKIN: 'default' }, () => 'local', () => {}, () => '', () => {}, SUITS, () => {});
     return agents;
   };
   const got = reload([
@@ -34,7 +34,7 @@ const app = p => fs.readFileSync(path.join(__dirname, '..', 'frontend', 'app', p
   A.eq(got.get('short').color, '#abc', 'short hex survives');
   A.ok(/^#[0-9a-f]{6}$/i.test(got.get('none').color), 'a missing colour gets a palette suit');
   A.ok(/^#[0-9a-f]{6}$/i.test(reload([{ id: 'evil', color: '"><img src=x>' }]).get('evil').color), 'still safe when SUITS is not in scope (extraction tests)');
-  A.ok(/function rehydrateRoster[\s\S]{0,700}name:\s*s\.name/.test(src), 'the name field stays inside the window recruit-identity-ui.test pins');
+  A.ok(/name:\s*s\.name/.test(restore), 'the name field stays inside the rehydration function');
 }
 
 // ---- 2. every style="color:…" sink escapes the value ----

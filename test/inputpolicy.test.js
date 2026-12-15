@@ -58,7 +58,7 @@ A.ok(legacyRaw.tools.includes('computer.use') && legacyRaw.tools.includes('deskt
   A.eq(onlyWeb.approvalRules['shell.exec'], undefined, 'parallel approval map is attenuated with tool names');
   A.eq(enforceEnabledToolsets(projected, { get: n => defs[n] }, null), projected, 'null keeps legacy station grants unchanged');
   // The computer freebies no switch can turn off survive a restriction too (a routine keeps its own notepad).
-  const FREEBIE_TOOLS = ['quest.update', 'tool.search', 'todo', 'deliverable_note', 'station.inspect', 'station.show', 'manual.read', 'routine.notepad'];   // station.show: the same stationinfo grant as station.inspect (read, no consent; it refuses any run nobody is watching)
+  const FREEBIE_TOOLS = ['quest.update', 'tool.search', 'todo', 'deliverable_note', 'station.inspect', 'station.show', 'manual.read', 'routine.notepad', 'crew.directive'];   // station.show: the same stationinfo grant as station.inspect (read, no consent; it refuses any run nobody is watching)
   for (const t of FREEBIE_TOOLS) {
     A.ok(safe.tools.includes(t), 'fixture: the computer grants ' + t);
     A.ok(onlyWeb.tools.includes(t), 'a restriction-only toolset list keeps the computer freebie ' + t);
@@ -71,6 +71,9 @@ A.ok(legacyRaw.tools.includes('computer.use') && legacyRaw.tools.includes('deskt
   A.eq(onlyWeb.approvalRules['code.run'], undefined, 'a stripped code.run carries no approval rule');
   const none = enforceEnabledToolsets(projected, { get: n => defs[n] }, []);
   A.eq(none.tools.slice().sort().join(','), FREEBIE_TOOLS.slice().sort().join(','), 'an empty restriction keeps exactly the freebies');
+  const directive = { name: 'crew.directive', capability: 'crewdirective' };
+  A.eq(impactOfTool(directive), IMPACTS.NONE, 'reading a saved crew directive has no external impact');
+  A.ok(makeRunAuthority({ surface: 'autonomous' }).project(directive), 'unattended runs can read crew directives without external-service authority');
   // Drift lock: every non-toggleable computer family is classified on purpose — a future freebie is never dropped silently.
   const { CAP_REGISTRY } = require('../sidecar/capability/registry.js');
   const { toggleableCaps } = require('../sidecar/capability/toolsets.js');

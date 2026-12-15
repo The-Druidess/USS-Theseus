@@ -63,10 +63,10 @@
       // clean run omits it entirely (old payloads stay valid — not required, no additionalProperties:false).
       finishReason: { enum: ['length', 'content_filter'] },
       // ADDITIVE (optional, 2026-07-23, budget-stop legibility, Andrew-approved): WHICH spend cap ended a
-      // 'budget' run — scope ('run' per-run hard cap / 'agent' lifetime / 'day' / 'global' pool) + the effective
+      // 'budget' run — scope ('run', 'agent', calendar periods, or 'global') + the effective
       // $ cap at the moment it fired — so the frontend can say "hit the $3 per-run spend cap → BUDGET settings"
       // instead of an unexplained stop. Present ONLY when reason === 'budget'; old payloads stay valid.
-      budgetScope: { enum: ['run', 'agent', 'day', 'global'] },
+      budgetScope: { enum: ['run', 'agent', 'day', 'week', 'month', 'global'] },
       budgetCapUsd: num
     }),
     'agent.run.error': obj(['agentId', 'runId', 'message', 'transient'], {
@@ -159,7 +159,7 @@
     }),
     'object.place': obj(['room', 'objectType', 'instanceId'], { room: str, objectType: str, instanceId: str }),
     'object.reclaim': obj(['room', 'objectType', 'instanceId'], { room: str, objectType: str, instanceId: str }),
-    'budget.threshold': obj(['scope', 'usd', 'cap'], { scope: { enum: ['run', 'day', 'global'] }, usd: num, cap: num }),
+    'budget.threshold': obj(['scope', 'usd', 'cap'], { scope: { enum: ['run', 'agent', 'day', 'week', 'month', 'global'] }, usd: num, cap: num, agentId: str }),
     // ADDITIVE (2026-07-25, managed credits): the account's BALANCE fell to/below the warn threshold.
     // Deliberately NOT folded into budget.threshold — that event means "spend approached a cap you set"
     // and carries usd/cap; this means "the money you bought is running out" and carries balance/threshold.

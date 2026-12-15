@@ -94,6 +94,22 @@ export const GUARDIAN_STEPS = [
   { id: 'journeys', title: 'Multi-step journey parity',        npm: 'qa:journeys', visual: true, severity: 'P1' },
 ];
 
+export function selectGuardianSteps(skipVisual) {
+  return {
+    steps: GUARDIAN_STEPS.filter(step => !(skipVisual && step.visual)),
+    skipped: GUARDIAN_STEPS.filter(step => skipVisual && step.visual).map(step => ({ id: step.id, skipped: true }))
+  };
+}
+
+export function guardianGateReceipt(step) {
+  return {
+    id: step.id, exitCode: step.exitCode == null ? null : step.exitCode,
+    blocked: !!step.blocked, timedOut: !!step.timedOut,
+    startedAt: Number.isSafeInteger(step.startedAt) ? new Date(step.startedAt).toISOString() : null,
+    completedAt: Number.isSafeInteger(step.ts) ? new Date(step.ts).toISOString() : null
+  };
+}
+
 function str(v) { return v == null ? '' : String(v); }
 function num(v) { return (typeof v === 'number' && isFinite(v)) ? v : 0; }
 function shortSha(sha) { return str(sha).trim().slice(0, 8) || '(unknown)'; }
@@ -620,6 +636,7 @@ if (INVOKED_DIRECTLY) {
     }
     const logFile = path.join(cycleDir, step.id + '.log');
     log(step.id + ' — ' + step.title);
+    const startedAt = Date.now();
     const res = await runBoundedCommand({
       cmd: npmCmd, args: ['run', step.npm],
       cwd: PIN_DIR, env, timeoutMs: guardianStepTimeoutMs(step, process.env.SKYNET_GUARDIAN_STEP_TIMEOUT_MS), label: 'guardian/' + step.id
@@ -657,7 +674,7 @@ if (INVOKED_DIRECTLY) {
     return {
       id: step.id, npm: step.npm, title: step.title, severity: step.severity,
       exitCode: res.exitCode, timedOut: res.timedOut, durationMs: res.durationMs,
-      spawnError, blocked: false, flaggedCount, logFile, sha, ts: Date.now(),
+      spawnError, blocked: false, flaggedCount, logFile, sha, startedAt, ts: Date.now(),
     };
   }
 
@@ -736,7 +753,7 @@ if (INVOKED_DIRECTLY) {
 
     // Run the gates in order. Each red step files its findings; we KEEP GOING so one cycle
     // surfaces every regression (not just the first), then verdict is computed over all.
-    const steps = GUARDIAN_STEPS.filter(s => !(skipVisual && s.visual));
+    const { steps, skipped } = selectGuardianSteps(skipVisual);
     for (const step of steps) {
       let result;
       try {
@@ -764,6 +781,7 @@ if (INVOKED_DIRECTLY) {
       log('  ' + tag + '  ' + step.id + ' exit=' + result.exitCode + (findings.length ? ' (' + findings.length + ' finding' + (findings.length > 1 ? 's' : '') + ')' : ''));
     }
 
+    stepResults.push(...skipped);
     const code = finishCycle(core, stepResults, sha, cycleDir, stamp);
     return { code, sha };
   }
@@ -811,7 +829,7 @@ if (INVOKED_DIRECTLY) {
         trunkHead: sha,
         result: summary.verdict,                 // 'green' | 'red'
         gatesRan: summary.ran, gatesSkipped: summary.skipped,
-        gates: stepResults.map(s => ({ id: s.id, exitCode: s.exitCode == null ? null : s.exitCode, blocked: !!s.blocked, timedOut: !!s.timedOut })),
+        gates: stepResults.map(guardianGateReceipt),
       }, null, 2) + '\n', 'utf8');
     } catch (_) {}
 

@@ -35,7 +35,7 @@ function startMockOpenRouter() {
     const server = http.createServer((req, res) => {
       if (req.url.indexOf('/models') >= 0) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ data: [{ id: 'test/model', context_length: 8000, pricing: { prompt: '0', completion: '0' }, supported_parameters: ['tools'] }] }));
+        res.end(JSON.stringify({ data: [{ id: 'test/model', context_length: 8000, pricing: { prompt: '0.0000001', completion: '0.0000002' }, supported_parameters: ['tools'] }] }));
         return;
       }
       if (req.url.indexOf('/chat/completions') >= 0) {
@@ -100,7 +100,7 @@ async function readNdjson(res) {
 (async () => {
   const mock = await startMockOpenRouter();
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-workshop-undo-e2e-'));
-  const env = { SKYNET_WORKSPACES: ws, SKYNET_DEV: '1', SKYNET_OPENROUTER_BASE: mock.base, SKYNET_OPENROUTER_KEY: 'sk-or-v1-workshop-fake', SKYNET_DEFAULT_MODEL: 'test/model' };
+  const env = { SKYNET_WORKSPACES: ws, SKYNET_DEV: '1', SKYNET_OPENROUTER_BASE: mock.base, STARNET_OPENROUTER_BASE: mock.base, SKYNET_OPENROUTER_KEY: 'sk-or-v1-workshop-fake', SKYNET_DEFAULT_MODEL: 'test/model' };
   const firstBoot = await boot(8930 + (process.pid % 30), env, 20);
   let child = firstBoot.child;
   const B = 'http://' + HOST + ':' + firstBoot.port;
@@ -115,7 +115,9 @@ async function readNdjson(res) {
     await fetch(B + '/api/workshop/queue', { method: 'POST', headers, body: JSON.stringify({ agentId: 'builder', id: 'item-undo', title: 'Undo me' }) }).then(r => r.json());
     const shiftStream = await readNdjson(await fetch(B + '/api/workshop/shift', { method: 'POST', headers, body: JSON.stringify({ agentId: 'builder' }) }));
     const shiftRes = ((shiftStream.find(e => e.name === 'workshop.shift.result') || {}).payload || {});
-    A.ok(shiftRes.fired === true && shiftRes.reason === 'built', 'shift built the deliverable (fired:true, reason:built)');
+    if (shiftRes.fired !== true || shiftRes.reason !== 'built') {
+      throw new Error('workshop shift did not build: ' + JSON.stringify(shiftStream));
+    }
     const runId = shiftRes.runId;
     A.ok(runId, 'shift returned a runId');
     const runDir = path.join(ws, 'builder', 'workshop', runId);

@@ -21,10 +21,10 @@
 
 StarNet is a local-first desktop harness where you create AI agents, organize them into a
 pixel-art space station, and watch them perform real work with real models and tools. The
-station is not decoration — it is a projection of live runtime state, and the product contract
-is literal: **A room is a capability-scoped team**, **a hallway is** an authorized handoff
-lane, and **a placed object is a real capability grant**.
-The layout you draw *is* the workflow the agents run.
+station is not decoration — it is a projection of live runtime state: **a room is a
+capability-scoped team**, and **a placed object is a real capability grant**.
+Hallways provide movement, not handoff authorization; handoffs use the configured
+room and communication mechanisms.
 
 Start with one agent, then place bays or summon specialists to run **more, concurrently** —
 each a **genuinely distinct, bounded agent run** with its own workspace and permissions.

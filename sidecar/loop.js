@@ -754,6 +754,63 @@
     // OPTIONAL cross-run cost governor (sidecar/budget.js): consulted in the guards each turn; null = ungoverned
     // (every existing caller/test, byte-identical). The per-RUN ceiling stays maxCostUsd below.
     const budget = o.budget;
+    const authorizePaidCall = typeof o.authorizePaidCall === 'function' ? o.authorizePaidCall : null;
+    const isProviderUnmetered = typeof o.isProviderUnmetered === 'function' ? o.isProviderUnmetered : () => false;
+    const paidCallReservations = [];
+    function releasePaidCallReservations() {
+      for (const approval of paidCallReservations.splice(0)) {
+        try { approval.release(); }
+        catch (error) { failNote('loop.paid_call.release', error); }
+      }
+    }
+    function paidCallBlocked(reason) {
+      const error = new Error('Paid call blocked: ' + reason + '. No provider request was sent.');
+      error.code = 'paid_call_blocked';
+      return error;
+    }
+    async function* streamWithPaidApproval(activeProvider, request) {
+      if (!authorizePaidCall || isProviderUnmetered()) {
+        yield* activeProvider.stream(request);
+        return;
+      }
+      let approval;
+      try {
+        approval = await authorizePaidCall({
+          provider: activeProvider, request, model: request.model,
+          runId, agentId, signal, spentUsd, runCapUsd: maxCostUsd
+        });
+      } catch (error) {
+        if (error && error.code === 'paid_call_blocked') throw error;
+        throw paidCallBlocked('Q approval or cap reservation is unavailable: ' + ((error && error.message) || 'unknown error'));
+      }
+      if (!approval || typeof approval.release !== 'function' || typeof approval.isValid !== 'function'
+          || !approval.chargeBound || approval.chargeBound.verified !== true
+          || !Number.isFinite(approval.chargeBound.usd) || approval.chargeBound.usd <= 0
+          || !Number.isFinite(approval.capRemainingUsd)
+          || approval.capRemainingUsd < approval.chargeBound.usd) {
+        if (approval && typeof approval.release === 'function') approval.release();
+        throw paidCallBlocked('a verified charge bound, approved cap headroom, reservation, or one-use Q approval is missing');
+      }
+      request.financeChargeBound = approval.chargeBound;
+      request.financeCapRemainingUsd = approval.capRemainingUsd;
+      request.financeQApproval = { valid: true, requestId: approval.requestId };
+      request.preStreamRetries = 0;
+      let valid = false;
+      try { valid = !signal.aborted && approval.isValid() === true; }
+      catch (_) { valid = false; }
+      if (!valid) {
+        approval.release();
+        throw paidCallBlocked('Q approval was no longer valid before dispatch');
+      }
+      paidCallReservations.push(approval);
+      yield* activeProvider.stream(request);
+    }
+    function providerWithPaidApproval(activeProvider) {
+      if (!authorizePaidCall) return activeProvider;
+      return Object.assign({}, activeProvider, {
+        stream: request => streamWithPaidApproval(activeProvider, request)
+      });
+    }
     // OPTIONAL context manager (sidecar/context.js) + summarizer for auto-compaction; both absent = never compact.
     // Its estimateMessages measures what is SENT: stale screen captures count as their placeholder, not as pixels
     // the provider never receives (SCREENSHOTS AGE OUT OF VIEW). Everything else is the manager itself.
@@ -1178,7 +1235,7 @@
       // instead of an unexplained stop. Scope is gated to the schema enum so a bad caller can't push an
       // out-of-contract payload; both fields are simply absent on every other reason (old payloads stay valid).
       const bs = extra && extra.budgetScope;
-      if (reason === 'budget' && (bs === 'run' || bs === 'agent' || bs === 'day' || bs === 'global')) {
+      if (reason === 'budget' && (bs === 'run' || bs === 'agent' || bs === 'day' || bs === 'week' || bs === 'month' || bs === 'global')) {
         endPayload.budgetScope = bs;
         if (typeof extra.budgetCapUsd === 'number' && isFinite(extra.budgetCapUsd)) endPayload.budgetCapUsd = extra.budgetCapUsd;
         // the UNPRICED-token ceiling: name the model the seatbelt could not price so the stop is legible
@@ -1430,9 +1487,9 @@
       let r;
       // Pass the loop's CURRENT provider/model/cost: after a rotation or a cross-provider fallback these are the
       // only live ones, and the injected summarizer captured its own bindings before the run started.
-      try { r = await summarize(plan.older, prevSummary, { provider, model, cost }); }   // prevSummary => the summarizer MERGE-updates it (H5.2)
-      catch (e) { if (++compactionFails >= 2) compactionOff = true; usageReading = null; return false; }   // summarizer threw -> skip
-      if (signal.aborted) return false;
+      try { r = await summarize(plan.older, prevSummary, { provider: providerWithPaidApproval(provider), model, cost }); }   // prevSummary => the summarizer MERGE-updates it (H5.2)
+      catch (e) { releasePaidCallReservations(); if (++compactionFails >= 2) compactionOff = true; usageReading = null; return false; }   // summarizer threw -> skip
+      if (signal.aborted) { releasePaidCallReservations(); return false; }
       const summary = (typeof r === 'string') ? r : ((r && r.summary) || '');
       /* A CUT-OFF OR REFUSED SUMMARY IS A FAILED ONE (compaction-summarizer.js rejectReason): a fragment like
          "Audit config files. VALUE_01=" or "I'm sorry, but I can't..." must never replace the history. `rejected`
@@ -1445,6 +1502,7 @@
           spentUsd += r.usd || 0; spentTokens += r.tokens || 0;
           if (Array.isArray(r.unpricedUsage)) for (const u of r.unpricedUsage) unpricedUsage.push(u);
         }
+        releasePaidCallReservations();
         if (rejected) failNote('loop.compaction.rejected', new Error('summary rejected (' + rejected + '); history kept'));
         if (++compactionFails >= 2) compactionOff = true; usageReading = null; return false;   // empty/cut/refused -> don't drop history
       }
@@ -1459,6 +1517,7 @@
         spentUsd += r.usd || 0; spentTokens += r.tokens || 0;   // count the summarizer's own spend
         if (Array.isArray(r.unpricedUsage)) for (const u of r.unpricedUsage) unpricedUsage.push(u);
       }
+      releasePaidCallReservations();
       usageReading = null;   // the next decision re-measures the compacted prompt (the ruler) until a new reading lands
       const compactEv = { agentId, runId, beforeTokens, afterTokens, removed: Math.max(0, beforeTokens - afterTokens), reason: 'context' };
       if (r && typeof r === 'object') {   // chunked-fold telemetry (additive): how many summarizer calls, and whether the input was cut
@@ -1596,6 +1655,7 @@
       let retrySent = false;   // this attempt re-sends the turn after a provider.retry (its first heartbeat goes out at once)
       while (true) {
         bookUsage(usage, usageModel);   // a re-entry after retry/compress/fallback: book the partial attempt BEFORE the reset
+        releasePaidCallReservations();
         if (signal.aborted) return end('cancelled');
         const attemptSpendStop = stopForSpend();
         if (attemptSpendStop) return attemptSpendStop;
@@ -1616,7 +1676,7 @@
           if (o.cacheSystemPrefix) req.cacheSystemPrefix = o.cacheSystemPrefix;
           if (outputCapTokens > 0) req.maxTokens = outputCapTokens;   // the ceiling a provider named (output_cap)
           if (retriesUsed > 0) req.preStreamRetries = 0;              // the ladder owns pacing: one request per rung
-          for await (const ev of provider.stream(req)) {
+          for await (const ev of streamWithPaidApproval(provider, req)) {
             if (signal.aborted) break;
             if (!sawStreamEvent) { sawStreamEvent = true; waiting.phase('streaming'); }
             if (ev.type === 'text') {
@@ -1669,6 +1729,12 @@
           break;
         }
         if (signal.aborted) break;                   // a cancel mid-stream: fall through to the cancel check below
+        if (streamErr && streamErr.code === 'paid_call_blocked') {
+          bookUsage(usage, usageModel);
+          releasePaidCallReservations();
+          emit('agent.run.error', { agentId, runId, message: streamErr.message, transient: false });
+          return end('error', { failureStage: 'finance_approval', failureCode: 'paid_call_blocked' });
+        }
         // classify so `transient` is honest, and so the shouldCompress / shouldFallback / shouldRotateCredential
         // hints drive recovery instead of being discarded.
         // approxTokens = the run-start size; liveApproxTokens = the prompt now, trusted by the classifier's overflow
@@ -1840,6 +1906,7 @@
         // A2 reconcile-on-fatal: if usage arrived before the stream failed, RECORD it before ending 'error' so the
         // ledger/spend reflect tokens the provider will bill — a fatal path must not silently drop billed usage.
         bookUsage(usage, usageModel);
+        releasePaidCallReservations();
         /* STREAMED TEXT OUTLIVES A FATAL STREAM ERROR (H2, reference-harness parity). The Commander already read these
            words live (agent.token), but the turn was never appended, so the durable transcript, result.messages and a
            resumed run all acted as if the model had said nothing (E2E: a mid-stream 401 after streamed text left no
@@ -1871,6 +1938,7 @@
       // overlap filtering; flush only its novel suffix before persisting the partial response.
       if (signal.aborted) {
         bookUsage(usage, usageModel);   // a cancelled turn is still billed — the ledger must not say $0
+        releasePaidCallReservations();
         emitContinuationText(acc, streamedTextChunks);
         const cancelledPart = assistantTurn(acc.text, [], acc.reasoning);
         messages.push(cancelledPart);
@@ -1885,6 +1953,7 @@
       const final = cost ? cost.reconcile(usage, model) : { usd: 0, tokensIn: 0, tokensOut: 0, reasoningTokens: 0, cachedTokens: 0 };
       spentUsd += final.usd || 0;
       spentTokens += (final.tokensIn || 0) + (final.tokensOut || 0);
+      releasePaidCallReservations();
       noteUnpriced(model, final);
       noteReading(usage);   // the usage anchor for the next fold decision (real count + the ruler on this same request)
       const costPayload = {

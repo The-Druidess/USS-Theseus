@@ -84,7 +84,7 @@
   function parseHierarchy(text) {
     const entries = [];
     for (const line of String(text || '').split(/\r?\n/)) {
-      const value = line.trim();
+      const value = line.trim().replace(/^[\u25cf\u25cb]\s*/, '');
       if (!value || /^the bridge crew hierarchy roster:?$/i.test(value)) continue;
       const match = /^(.+?)\s*(?:—|–|-)\s*(?:Clearance\s+)?Level\s+(\d+)\s*$/i.exec(value);
       if (!match) return { ok: false, error: 'Each hierarchy entry must use “Name — Clearance Level N”.' };

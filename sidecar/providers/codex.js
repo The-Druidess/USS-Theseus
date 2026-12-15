@@ -216,7 +216,7 @@
     async function* wireStream(req) {
       const body = buildBody(req);
       let res;
-      try { res = await requestWithRetry(body, req.signal, provider.runtime.preStreamRetries(req, RETRY_DELAYS.length)); }
+      try { res = await requestWithRetry(body, req.signal, provider.runtime.preStreamRetries(req, RETRY_DELAYS.length), !!req.financeQApproval); }
       catch (e) { if (isAbort(e, req.signal)) return; throw e; }
       const reader = timeouts.idleGuardedReader(res.body.getReader(), { signal: req.signal, url: res.url || baseUrl });
       const dec = new TextDecoder();
@@ -366,7 +366,7 @@
     // A 401 additionally gets ONE renew+retry through opts.renewToken (see the header comment): the server's
     // "expired" verdict wins over the sidecar's local expiry check. The renew does not consume a transient
     // retry slot — it is a different recovery (new credential, not "wait and hope").
-    async function requestWithRetry(body, signal, maxRetries) {
+    async function requestWithRetry(body, signal, maxRetries, singleAttempt) {
       // maxRetries: the loop may LOWER this ladder (req.preStreamRetries = 0 once it owns the pacing — provider.js).
       // `waited` is the backoff actually spent; the exhaustion marker reports it so the loop counts it, not repeats it.
       const retries = (maxRetries == null) ? RETRY_DELAYS.length : maxRetries;
@@ -415,7 +415,7 @@
            retried for ~100 s before failing. With the body, errorClass reads the code and fails fast (or falls over). */
         // ownMessage: the sentence above (label + status) stays the reported message; the body is read for its code.
         if (errBody && typeof errBody === 'object') { err.body = errBody; err.ownMessage = true; }
-        if (res.status === 401 && renew && !renewed) {
+        if (!singleAttempt && res.status === 401 && renew && !renewed) {
           renewed = true;
           try {
             const fresh = await renew(token);

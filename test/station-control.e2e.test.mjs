@@ -116,7 +116,7 @@ const mock = await startMock();
 const appPort = await freePort(), cdpPort = await freePort();
 const base = 'http://127.0.0.1:' + appPort;
 materializeSeedWorkspace(workspace, 'test/model');
-const sidecar = bootSeededSidecar({ port: appPort, scratchDir: workspace, model: 'test/model', key: 'sk-or-v1-fake', env: Object.assign({ SKYNET_OPENROUTER_BASE: mock.base }, iso) });
+const sidecar = bootSeededSidecar({ port: appPort, scratchDir: workspace, model: 'test/model', key: 'sk-or-v1-fake', env: Object.assign({ SKYNET_OPENROUTER_BASE: mock.base, SKYNET_MAX_ITERS: '40' }, iso) });
 const chrome = spawn(chromePath, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--no-proxy-server', '--hide-scrollbars', '--mute-audio',
   '--remote-debugging-port=' + cdpPort, '--window-size=1440,900', '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore' });
 
@@ -131,6 +131,8 @@ try {
   await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.requestAnimationFrame = cb => setTimeout(() => cb(performance.now()), 60); window.cancelAnimationFrame = id => clearTimeout(id);' });
   await cdp.send('Page.navigate', { url: base + '/' });
   check('the real page reaches the live station', await waitDevReady(cdp, evalJS, { url: base + '/', tries: 60 }));
+  const runtime = await api(base, token, 'GET', '/api/runtime/knobs');
+  check('the e2e fixture allows the full scripted tool sequence', runtime.status === 200 && runtime.json && runtime.json.fields.maxIters.effective === 40);
 
   // two sessions and a specialist to change, made the way the UI makes them, then saved
   const setup = await evalJS(cdp, `(async () => {
@@ -153,7 +155,7 @@ try {
     { name: 'station_control', args: { action: 'session.archive', args: { session: 'Scratch' } } },                               // 6
     { name: 'station_control', args: { action: 'look.set', args: { look: { theme: 'green', textScale: 115 } } } },                 // 7
     { name: 'station_control', args: { action: 'learning.set', args: { on: false } } },                                           // 8
-    { name: 'station_power', args: { action: 'budget.set', args: { perDay: 7 } } },                                               // 9
+    { name: 'station_control', args: { action: 'budget.set', args: { scope: 'perDay', amountUsd: 7, task: 'finish the requested work', reason: 'complete the daily task' } } }, // 9
     { name: 'station_settings', args: { section: 'spending' } },                                                                  // 10
     { name: 'station_control', args: { action: 'fullpower.set', args: { on: true } } },                                           // 11 (refused: an escalation)
     { name: 'station_control', args: { action: 'agent.delete', args: { agent: researcherName } } },                               // 12
@@ -171,9 +173,9 @@ try {
   const ok = i => typeof R[i] === 'string' && /^{"done":|^{"crew"|^{"budget/.test(R[i]);
   check('tool_search reveals the three tools', /station\.settings|station_settings/.test(R[0] || '') && /station[._]control/.test(R[0] || '') && /station[._]power/.test(R[0] || ''), (R[0] || '').slice(0, 300));
   check('station_settings reads the crew, sessions and look', ok(1) && /"crew"/.test(R[1]) && /Research notes/.test(R[1]) && /"look"/.test(R[1]) && /"options"/.test(R[1]), (R[1] || '').slice(0, 200));
-  for (const [i, what] of [[2, 'rename the hero'], [3, 'personality'], [4, 'rename a session'], [5, 'pin it'], [6, 'archive one'], [7, 'the look'], [8, 'pause learning'], [9, 'cap spending (station_power)'], [12, 'delete the researcher'], [13, 'delete a session'], [15, 'pin the hero\'s model']])
+  for (const [i, what] of [[2, 'rename the hero'], [3, 'personality'], [4, 'rename a session'], [5, 'pin it'], [6, 'archive one'], [7, 'the look'], [8, 'pause learning'], [9, 'propose a spending cap'], [12, 'delete the researcher'], [13, 'delete a session'], [15, 'pin the hero\'s model']])
     check('changed: ' + what, ok(i), (R[i] || '').slice(0, 240));
-  check('spending read shows the new $7 cap', ok(10) && /"perDay":7/.test(R[10]), (R[10] || '').slice(0, 240));
+  check('spending read shows the unchanged cap and pending proposal', ok(10) && /"perDay":50/.test(R[10]) && /"amountUsd":7/.test(R[10]) && /"status":"pending"/.test(R[10]), (R[10] || '').slice(0, 300));
   check('⛔ station_control refuses Full Power on (an escalation)', /^REFUSED: .*station\.power/.test(R[11] || ''), (R[11] || '').slice(0, 200));
   check('a bad value is refused with the real choices', /^REFUSED: .*theme must be one of/.test(R[14] || ''), (R[14] || '').slice(0, 200));
 
@@ -192,7 +194,15 @@ try {
   check('page: green theme on screen at 115% text', live && live.theme === 'green' && live.bodyGreen && live.text === 115);
   check('page: the hero runs test/model2', live && live.model === 'test/model2');
   const budget = await api(base, token, 'GET', '/api/budget/status');
-  check('server: the per-day cap is $7', budget.json && budget.json.caps && budget.json.caps.perDay === 7, JSON.stringify(budget.json && budget.json.caps));
+  const proposal = budget.json && budget.json.requests && budget.json.requests.find(r => r.status === 'pending');
+  check('server: the budget request is durable and has task, reason and target amount', proposal && proposal.scope === 'perDay'
+    && proposal.amountUsd === 7 && proposal.task === 'finish the requested work' && proposal.reason === 'complete the daily task');
+  check('server: submitting a proposal did not change the cap', budget.json && budget.json.caps && budget.json.caps.perDay === 50);
+  const approvedBudget = proposal && await api(base, token, 'POST', '/api/budget/request/review', { id: proposal.id, decision: 'approve', confirm: true });
+  check('Q explicitly approves the recorded proposal', approvedBudget && approvedBudget.status < 400);
+  const approvedStatus = await api(base, token, 'GET', '/api/budget/status');
+  check('server: the per-day cap changes only after Q approval', approvedStatus.json && approvedStatus.json.caps.perDay === 7
+    && approvedStatus.json.requests.some(r => r.id === proposal.id && r.status === 'approved'));
   const pers = await api(base, token, 'GET', '/api/personalization');
   check('server: learning is paused', pers.json && pers.json.enabled === false, JSON.stringify(pers.json && pers.json.enabled));
   const perms = await api(base, token, 'GET', '/api/permissions');
@@ -212,11 +222,11 @@ try {
   check('no uncaught page exceptions', errs.length === 0, errs.slice(0, 3).join(' | '));
 
   /* ---- PHASE 2: ASK MODE, the way a Commander meets it. A second station with Full Access OFF; the Commander TYPES
-     the request into COMMS; every change raises the real approval card, whose words come from the catalog. Approve the
-     look and the cap; DENY Full Power — the deny must leave it off. ---- */
+     the request into COMMS; the cap proposal is separately reviewed and approved by Q. DENY Full Power — the deny
+     must leave it off. ---- */
   const workspace2 = join(root, 'workspace2'), appPort2 = await freePort(), base2 = 'http://127.0.0.1:' + appPort2;
   materializeSeedWorkspace(workspace2, 'test/model');
-  sidecar2 = bootSeededSidecar({ port: appPort2, scratchDir: workspace2, model: 'test/model', key: 'sk-or-v1-fake', fullAccess: false, env: Object.assign({ SKYNET_OPENROUTER_BASE: mock.base }, iso) });
+  sidecar2 = bootSeededSidecar({ port: appPort2, scratchDir: workspace2, model: 'test/model', key: 'sk-or-v1-fake', fullAccess: false, env: Object.assign({ SKYNET_OPENROUTER_BASE: mock.base, SKYNET_MAX_ITERS: '40' }, iso) });
   check('ASK station starts (Full Access off)', await waitUp(base2 + '/'));
   const token2 = await bootToken(base2, base2);
   await cdp.send('Page.navigate', { url: base2 + '/' });
@@ -227,7 +237,7 @@ try {
     // a COMMS-typed task settles its Task Brief before consequential tools (a real model does exactly this)
     { name: 'brief_proceed', args: { objective: 'change the station settings the Commander asked for', deliverable: 'the settings changed' } },
     { name: 'station_control', args: { action: 'look.set', args: { look: { theme: 'blue' } } } },
-    { name: 'station_power', args: { action: 'budget.set', args: { perDay: 9 } } },
+    { name: 'station_control', args: { action: 'budget.set', args: { scope: 'perDay', amountUsd: 9, task: 'finish requested work', reason: 'additional daily usage' } } },
     { name: 'station_power', args: { action: 'fullpower.set', args: { on: true } } }
   ];
   await evalJS(cdp, `(() => { const t = document.getElementById('chat-input'); t.value = ${JSON.stringify(MARK + ' please make my station blue, set my daily spending cap to $9 and turn on full power')}; t.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('chat-send').click(); return true; })()`);
@@ -244,13 +254,19 @@ try {
   }
   check('three approval cards appeared in COMMS', cards.length === 3, cards.length + ' cards');
   check('card 1 names the look change in the station\'s own words', /NOVA wants to change the station's look/.test(cards[0] || ''), (cards[0] || '').slice(0, 300));
-  check('card 2 names the new $9 daily cap', /wants to set your spending limits: perDay \$9/.test(cards[1] || ''), (cards[1] || '').slice(0, 300));
-  check('⛔ an escalation card offers Approve once / Deny only (no Always, no Full access)', [1, 2].every(i => !/\bAlways\b|Full access/.test(cards[i] || '')) && /\bAlways\b/.test(cards[0] || ''), JSON.stringify(cards.map(c => (c || '').slice(-60))));
+  check('card 2 names a proposed $9 daily cap and Q review', /wants to propose a perDay cap of \$9/.test(cards[1] || '') && /Q to approve or deny/.test(cards[1] || ''), (cards[1] || '').slice(0, 300));
+  check('ordinary changes retain their normal consent; only Full Power is an escalation card', /\bAlways\b/.test(cards[0] || '')
+    && /\bAlways\b/.test(cards[1] || '') && !/\bAlways\b|Full access/.test(cards[2] || ''), JSON.stringify(cards.map(c => (c || '').slice(-60))));
   check('card 3 names Full Power for what it is', /FULL POWER: every agent acts on this computer without asking/.test(cards[2] || ''), (cards[2] || '').slice(0, 300));
   for (let i = 0; i < 60 && mock.results.length < mock.script.length; i++) await sleep(500);
   check('the approved look landed', await evalJS(cdp, 'StationUI.getTheme()') === 'blue');
   const b2 = await api(base2, token2, 'GET', '/api/budget/status');
-  check('the approved $9 cap landed', b2.json && b2.json.caps && b2.json.caps.perDay === 9, JSON.stringify(b2.json && b2.json.caps));
+  const pending2 = b2.json && b2.json.requests && b2.json.requests.find(r => r.status === 'pending');
+  check('the budget tool created a pending proposal without changing the cap', pending2 && pending2.amountUsd === 9 && b2.json.caps.perDay === 50);
+  const approval2 = pending2 && await api(base2, token2, 'POST', '/api/budget/request/review', { id: pending2.id, decision: 'approve', confirm: true });
+  const b2Approved = await api(base2, token2, 'GET', '/api/budget/status');
+  check('Q approval applies the $9 cap', approval2 && approval2.status < 400 && b2Approved.json.caps.perDay === 9
+    && b2Approved.json.requests.some(r => r.id === pending2.id && r.status === 'approved'));
   const p2 = await api(base2, token2, 'GET', '/api/permissions');
   check('⛔ the DENIED Full Power stayed off', p2.json && p2.json.masterBypass === false, JSON.stringify(p2.json && p2.json.masterBypass));
   check('the model was told Full Power was denied', /denied/i.test(mock.results[4] || ''), (mock.results[4] || '').slice(0, 200));

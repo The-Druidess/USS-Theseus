@@ -1,5 +1,5 @@
 /* node test/ledger.test.js — the append-only spend ledger, fed an in-memory io + a controllable clock
-   (zero disk). Asserts: record stamps ts + persists, totals/day-window/per-run/per-agent queries, a
+   (zero disk). Asserts: record stamps ts + persists, totals/calendar-period/per-run/per-agent queries, a
    prior log is loaded on construction, and corrupt io degrades to empty (never throws into a run). */
 'use strict';
 const A = require('./_assert.js');
@@ -58,16 +58,26 @@ const clock = { now: () => t };
   A.eq(L.usdForRun('nope'), 0, 'unknown run -> 0');
 }
 
-// ---- usdForDay: only spend inside the trailing dayMs window counts ----
+// ---- calendar caps use America/Phoenix day, Monday-start week, and month boundaries ----
 {
-  const dayMs = 1000;   // tiny window for the test
-  const L = makeLedger({ io: fakeIo(), clock, dayMs });
-  L.record({ runId: 'old', usd: 5, ts: 100 });      // far in the past
-  L.record({ runId: 'recent', usd: 2, ts: 9500 });  // inside the last 1000ms before now=10000
-  t = 10_000;
-  A.ok(Math.abs(L.usdForDay() - 2) < 1e-9, 'only spend within the trailing day window counts (now from clock)');
-  A.eq(L.usdForDay(12000), 0, 'a later explicit "now" slides the window past every entry');
-  A.ok(Math.abs(L.totalUsd() - 7) < 1e-9, 'totalUsd ignores the window');
+  const beforeNov = Date.parse('2026-11-01T06:59:59Z'); // Oct 31, 23:59:59 in Phoenix
+  const novStart = Date.parse('2026-11-01T07:00:00Z');   // Nov 1, 00:00:00 in Phoenix
+  const L = makeLedger({ io: fakeIo(), clock: { now: () => beforeNov } });
+  L.record({ runId: 'prior-day', usd: 5, ts: Date.parse('2026-10-31T06:59:59Z') });
+  L.record({ runId: 'october-start', usd: 2, ts: Date.parse('2026-10-31T07:00:00Z') });
+  L.record({ runId: 'october-end', usd: 3, ts: beforeNov });
+  L.record({ runId: 'november', usd: 7, ts: novStart });
+  L.record({ runId: 'future-november', usd: 11, ts: beforeNov + 1000 });
+  A.eq(L.usdForDay(), 5, 'day total uses the Phoenix calendar date, not a trailing 24-hour window');
+  A.eq(L.usdForWeek(), 10, 'week total uses the Monday-start Phoenix calendar week and excludes future rows');
+  A.eq(L.usdForMonth(), 10, 'month total uses the Phoenix calendar month');
+  const saturdayMorning = Date.parse('2026-10-31T08:00:00Z');
+  A.eq(L.usdForDay(saturdayMorning), 2, 'day total excludes later entries from the same calendar day');
+  A.eq(L.usdForWeek(saturdayMorning), 7, 'week total excludes later entries from the same calendar week');
+  A.eq(L.usdForDay(novStart), 18, 'all November entries count at the November boundary');
+  A.eq(L.usdForWeek(novStart), 28, 'Sunday and Monday remain in the same Monday-start week');
+  A.eq(L.usdForMonth(novStart), 18, 'month boundary advances at Phoenix midnight');
+  A.ok(Math.abs(L.totalUsd() - 28) < 1e-9, 'totalUsd ignores calendar period filters');
   t = 1_000_000;
 }
 
@@ -97,6 +107,7 @@ const clock = { now: () => t };
   const L = makeLedger({ io: bad, clock });
   A.throws(() => L.recordStrict({ runId: 'r', usd: 1 }), 'recordStrict throws on append failure');
   A.eq(L.count(), 0, 'recordStrict does not update the RAM mirror when append fails');
+  A.eq(L.health().durable, false, 'a failed strict append marks accounting unhealthy');
 
   const io = fakeIo();
   const ok = makeLedger({ io, clock });
@@ -104,6 +115,57 @@ const clock = { now: () => t };
   A.eq(e.runId, 'strict', 'recordStrict returns the persisted entry');
   A.eq(ok.count(), 1, 'recordStrict updates the RAM mirror after append succeeds');
   A.eq(io.rows.length, 1, 'recordStrict persists through io.append');
+}
+
+// An ambiguous dispatch remains uncertain immediately and after restart until an explicit settlement.
+{
+  const missing = makeLedger({ io: fakeIo(), clock });
+  A.eq(missing.beginRunStrict('paid', 'a'), false, 'strict dispatch requires a durable receipt writer');
+  const receipts = new Map(), rows = [];
+  const io = { readAll: () => rows.slice(), beginRun: receipt => receipts.set(receipt.runId, receipt),
+    append: entry => rows.push(entry), finishRun: entry => receipts.delete(entry.runId) };
+  const L = makeLedger({ io, clock });
+  A.eq(L.beginRunStrict('paid', 'a'), true, 'strict dispatch persists a new receipt');
+  A.eq(L.beginRunStrict('paid', 'a'), false, 'an active receipt cannot authorize a second call');
+  L.recordStrict({ runId: 'paid', usd: 0 });
+  A.eq(L.beginRunStrict('paid', 'a'), false, 'a settled receipt identifier cannot be reused');
+}
+
+{
+  const receipts = new Map(), rows = [];
+  const io = {
+    readAll: () => rows.slice(),
+    unsettled: () => [...receipts.values()],
+    beginRun: receipt => receipts.set(receipt.runId, { ...receipt }),
+    append: entry => rows.push(entry),
+    finishRun: entry => receipts.delete(entry.runId)
+  };
+  const L = makeLedger({ io, clock });
+  A.throws(() => L.markRunUnsettled('missing'), 'uncertainty requires a durable dispatch receipt');
+  A.eq(L.beginRun('uncertain', 'a', { provider: 'provider', model: 'model', runCapUsd: 1 }), true);
+  L.markRunUnsettled('uncertain');
+  A.eq(L.health().complete, false, 'unknown spend immediately makes accounting incomplete');
+  A.eq(L.pendingRuns(), 0, 'an uncertain dispatch no longer appears as an active run');
+  A.eq(L.beginRun('uncertain', 'a'), false, 'the same uncertain run cannot dispatch again');
+  A.throws(() => L.record({ runId: 'uncertain', usd: 0 }), 'normal run finalization cannot erase uncertainty');
+  A.throws(() => L.recordStrict({ runId: 'uncertain', usd: 0 }), 'strict booking cannot erase uncertainty');
+  const restarted = makeLedger({ io, clock });
+  A.eq(restarted.health().readError, 'UNSETTLED_SPEND', 'the receipt survives restart as unknown spend');
+  restarted.settleUnsettled('uncertain', 0.42, 'entered');
+  A.eq(restarted.health().complete, true, 'explicit settlement restores complete accounting');
+  A.eq(restarted.totalUsd(), 0.42, 'the manually verified charge is booked once');
+  A.eq(receipts.size, 0, 'settlement removes the durable dispatch receipt');
+}
+{
+  const receipts = new Map();
+  const io = { readAll: () => [], unsettled: () => [...receipts.values()],
+    beginRun: receipt => receipts.set(receipt.runId, receipt), append() { throw new Error('partial journal'); } };
+  const L = makeLedger({ io, clock });
+  L.beginRun('failed-booking', 'a');
+  A.throws(() => L.recordStrict({ runId: 'failed-booking', usd: 0.1 }), 'failed booking is surfaced');
+  L.markRunUnsettled('failed-booking');
+  A.throws(() => L.settleUnsettled('failed-booking', 0.1), 'manual settlement waits for recovery of a possibly journaled booking');
+  A.eq(receipts.size, 1, 'failed booking retains its dispatch receipt');
 }
 
 /* ---- UNMETERED rows are excluded from the metered USD aggregates ------------------------------

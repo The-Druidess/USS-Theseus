@@ -42,6 +42,7 @@ assert.ok(/Q\.saveDraft\(button\.dataset\.qKey, input\.value, text\.value, event
   assert.doesNotMatch(directiveBody.innerHTML, /data-q-action="save-hierarchy"/);
   for (const key of ['new', 'prime', 'human', 'hierarchy', 'coordination']) {
     assert.ok(directiveBody.innerHTML.includes('data-q-title="' + key + '"'), key + ' has an editable title');
+    assert.ok(directiveBody.innerHTML.includes('data-q-action="save-draft" data-q-key="' + key + '"'), key + ' can be saved without review');
     assert.match(directiveBody.innerHTML, new RegExp('data-q-action="submit" data-q-key="' + key + '">SUBMIT</button>' +
       '<button[^>]*data-q-action="expedite" data-q-key="' + key + '">EXPEDITE</button>' +
       '<button[^>]*data-q-action="cancel" data-q-key="' + key + '">CANCEL</button>'));
@@ -62,6 +63,8 @@ const defaultDirective = Q.directive();
 assert.match(defaultDirective, /The USS Theseus/);
 assert.match(defaultDirective, /\$1,000,000,000/);
 assert.match(defaultDirective, /Human authorization is required/);
+assert.match(defaultDirective, /do not create another factory room/);
+assert.match(defaultDirective, /publish only that approved version once/);
 assert.ok(defaultDirective.length <= 8000, 'the default fits the saved directive limit');
 assert.match(Q.promptClause(), /PRIME DIRECTIVE — PROJECT-WIDE OPERATING RULES:[\s\S]*The USS Theseus/);
 const defaultHierarchy = [
@@ -91,11 +94,11 @@ const coordinationEscalations = [
 ];
 const sharedEscalationText = coordinationEscalations.join('\n');
 const defaultCoordinationPolicy = [
-  'All crew must immediately escalate to higher authorities and suspend the affected operation when any of the following occurs:',
+  'All crew must immediately escalate to higher authorities and suspend the affected operation when any of the following occurs, except where a rule below explicitly says to report without stopping otherwise authorized work:',
   '',
   '- Security or legal risk: An operation may violate applicable law(s), expose confidential information, compromise credentials, or bypass a security restriction.',
   '- Directive conflict: Two or more applicable directives conflict, or an instruction exceeds the issuing agent\'s authority. Report to chief ops officer.',
-  '- Financial risk: A proposed transaction, expenditure, or commitment exceeds authorized limits, lacks required approval, or presents a material unassessed risk of financial loss. Report to the treasurer.',
+  '- Financial risk: Report estimated cost, applicable target or limit, and expected variance to the Treasurer. A planning target or projected overage alone does not stop otherwise authorized work; required transaction approvals and execution controls still apply.',
   '- Critical failure: An operation causes data loss, damages a critical system, corrupts business records, or disrupts multiple factory rooms. Report to chief science officer.',
   '- Unverified critical information: A consequential decision depends on information that is missing, contradictory, or unverified. Report to the chief engineer officer.',
   '- Repeated failure: The same operation fails twice consecutively without an identified and corrected cause. Report to the chief comms officer.',
@@ -215,6 +218,24 @@ assert.strictEqual(Q.authorityFor({ id: 'bridge-tactical', name: 'TACTICAL OFFIC
 assert.strictEqual(Q.authorityFor({ id: 'new-agent', name: 'New Agent' }).level, null, 'non-Bridge crew has no assigned hierarchy level');
 assert.strictEqual(Q.authorityFor({ id: 'new-agent', name: 'New Agent' }).listed, false);
 assert.strictEqual(Q.parseHierarchy(defaultHierarchy).ok, true);
+{
+  const bulletedRoster = [
+    '○ The Captain: Q the human interface [as the judge] – Level 0',
+    '○ The Commander: Jean-Luc Picard [as Dixon Hill] – Level 1',
+    '○ Chief Science Officer: Geordi LaForge [as Watson] – Level 3'
+  ].join('\n');
+  const parsed = Q.parseHierarchy(bulletedRoster);
+  assert.equal(parsed.ok, true, 'the published roster accepts its bullet markers');
+  assert.deepStrictEqual(parsed.entries.map(entry => [entry.role, entry.level]), [
+    ['commander-q', 0], ['commander', 1], ['chief-science', 3]
+  ]);
+  assert.equal(Q.parseHierarchy(bulletedRoster + '\n● Q – Level 0').ok, false,
+    'bullet markers cannot bypass the unique Level 0 check');
+}
+for (const separator of ['-', '–', '—']) {
+  const hierarchy = defaultHierarchy.replace(/\s+[-–—]\s+Clearance Level/g, ' ' + separator + ' Clearance Level');
+  assert.strictEqual(Q.parseHierarchy(hierarchy).ok, true, 'hierarchy accepts separator ' + separator);
+}
 assert.strictEqual(Q.parseHierarchy(defaultHierarchy.replace('The Captain (Q; aka me) - Clearance Level 0', 'The Commander – Clearance Level 0')).ok, false);
 assert.strictEqual(Q.parseHierarchy(defaultHierarchy + '\nQ — Level 0').ok, false);
 assert.strictEqual(Q.parseHierarchy(defaultHierarchy + '\nTactical Officer — Level 2').ok, false, 'role aliases cannot receive conflicting rank entries');
@@ -504,24 +525,33 @@ assert.strictEqual(reloaded.messages().length, 0);
   windows.q(body);
   await new Promise(resolve => setImmediate(resolve));
   calls.length = 0;
-  assert.match(body.innerHTML, /ACTIVATE F-00 NOW/);
-  const status = { textContent: '' }, title = { value: draft.title }, text = { value: draft.text };
-  const section = { querySelector: selector => selector === '[data-q-title]' ? title
-    : selector === '[data-q-editor]' ? text : status };
-  const button = { dataset: { qAction: 'activate-finance', qKey: 'custom:q1' }, closest: () => section, disabled: false };
-  const event = { isTrusted: true, target: { closest: selector => selector === '[data-q-action]' ? button : null } };
-  text.value = 'Unsaved change';
-  await body.onclick(event);
-  assert.equal(calls.length, 0, 'unsaved text cannot be activated');
-  text.value = draft.text;
-  await body.onclick({ ...event, isTrusted: false });
-  assert.equal(calls.length, 0, 'synthetic activation cannot publish');
-  await body.onclick(event);
-  assert.equal(calls.length, 1);
-  assert.equal(JSON.parse(calls[0].opts.body).text, draft.text);
-  assert.match(status.textContent, /active for new agent runs/);
-  assert.equal(button.disabled, false);
-  assert(notices.some(row => /no dispatch/i.test(row.message)));
+  assert.doesNotMatch(body.innerHTML, /ACTIVATE F-00 NOW/);
+  assert.match(body.innerHTML, /F-00 must be submitted or expedited through Q deployment/);
+  assert.equal(body.innerHTML.includes('/api/finance/directive'), false);
 
-  console.log('Q terminal: draft persistence and explicit F-00 activation passed.');
+  let savedText = '';
+  fakeStore.saveDraft = (key, title, text) => {
+    savedText = text;
+    return { ok: true, key, draft: { title, text, savedAt: 1 } };
+  };
+  let syncOk = true;
+  context.CloudSave = { flushForUpdate: async () => ({ ok: syncOk }) };
+  const status = {}, heading = {};
+  const section = { querySelector: selector => ({
+    '[data-q-title]': { value: 'P-01 Updated' },
+    '[data-q-editor]': { value: 'New draft' },
+    '[data-q-draft-status]': status,
+    h4: heading
+  })[selector] };
+  const button = { dataset: { qAction: 'save-draft', qKey: 'prime' }, closest: () => section };
+  await body.onclick({ isTrusted: true, target: { closest: selector => selector === '[data-q-action]' ? button : null } });
+  assert.equal(savedText, 'New draft');
+  assert.match(status.textContent, /Draft saved/);
+  assert.equal(calls.length, 0, 'saving a draft does not create a deployment or request review');
+  assert.match(notices.pop().message, /not active/);
+  syncOk = false;
+  await body.onclick({ isTrusted: true, target: { closest: selector => selector === '[data-q-action]' ? button : null } });
+  assert.match(notices.pop().message, /durable station synchronization failed/);
+
+  console.log('Q terminal: draft persistence and Q-reviewed F-00 deployment passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

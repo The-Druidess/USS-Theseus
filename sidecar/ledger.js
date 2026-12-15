@@ -15,7 +15,7 @@
      pendingRuns() -> int,        // runs this process dispatched whose spend is not booked yet
      all() -> entry[],            count() -> int,
      totalUsd() -> number,                                       // every recorded run, ever
-     usdSince(ts) -> number,      usdForDay(now?) -> number,     // trailing `dayMs` window
+     usdSince(ts) -> number,      usdForDay/Week/Month(now?) -> number, // America/Phoenix calendar periods
      usdForRun(runId) -> number,  usdForAgent(agentId) -> number
    } */
 'use strict';
@@ -27,10 +27,25 @@
   'use strict';
 
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const FINANCE_TIMEZONE = 'America/Phoenix';
   const UNKNOWN_MODEL = '(unknown)';
   function num(v) { return (typeof v === 'number' && isFinite(v)) ? v : 0; }
   function str(v) { return v == null ? '' : String(v); }
   function modelName(v) { const s = str(v).trim(); return (s || UNKNOWN_MODEL).slice(0, 80); }
+  function periodKeys(ts) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: FINANCE_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(ts);
+    const get = key => parts.find(part => part.type === key).value;
+    const year = get('year'), month = get('month'), day = get('day');
+    const monday = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+    monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+    return {
+      day: year + '-' + month + '-' + day,
+      week: monday.toISOString().slice(0, 10),
+      month: year + '-' + month
+    };
+  }
 
   function makeLedger(opts) {
     opts = opts || {};
@@ -42,7 +57,7 @@
     // Failed writes stay unhealthy until restart reconciles durable settlement receipts.
     let rows = [];
     let readError = null, writeError = null;
-    const pending = new Set();
+    const pending = new Map();
     // An interrupted run's dispatch receipt (io.unsettled) makes ONE run's spend unknown, not the whole logbook:
     // the readable rows stay, history reads incomplete until the Commander settles each run (settleUnsettled).
     const unsettled = new Map();
@@ -73,9 +88,24 @@
     }
     function beginRun(runId, agentId, meta) {
       const id = str(runId);
+      if (unsettled.has(id)) return false;
       if (!id || pending.has(id) || typeof io.beginRun !== 'function') return true;
-      try { io.beginRun(Object.assign({ runId: id, agentId: str(agentId), ts: clock.now() }, receiptMeta(meta))); pending.add(id); return true; }
+      const receipt = Object.assign({ runId: id, agentId: str(agentId), ts: clock.now() }, receiptMeta(meta));
+      try { io.beginRun(receipt); pending.set(id, receipt); return true; }
       catch (e) { writeError = String((e && e.code) || 'ledger_write_failed'); return false; }
+    }
+    function beginRunStrict(runId, agentId, meta) {
+      const id = str(runId);
+      if (!id || readError || writeError || unsettled.size || pending.has(id)
+          || rows.some(row => str(row.runId) === id) || typeof io.beginRun !== 'function') return false;
+      return beginRun(id, agentId, meta);
+    }
+    function markRunUnsettled(runId) {
+      const id = str(runId), receipt = pending.get(id);
+      if (unsettled.has(id)) return;
+      if (!receipt) throw Object.assign(new Error('No durable dispatch receipt exists for this run.'), { code: 'missing_spend_receipt' });
+      pending.delete(id);
+      unsettled.set(id, receipt);
     }
     function finishRun(entry) {
       unsettled.delete(entry.runId);   // called only after a durable append: that row settles the run, as the next boot would read it
@@ -105,18 +135,25 @@
 
     function record(e) {
       const entry = makeEntry(e);
+      if (unsettled.has(entry.runId)) throw Object.assign(new Error('Run spend requires manual reconciliation.'), { code: 'spend_unsettled' });
       rows.push(entry);
       try { io.append(entry); finishRun(entry); } catch (e) { writeError = String((e && e.code) || 'ledger_write_failed'); }
       return entry;
     }
 
-    function recordStrict(e) {
+    function appendStrict(e, resolvingUnsettled) {
       const entry = makeEntry(e);
-      io.append(entry);
+      if (unsettled.has(entry.runId) && !resolvingUnsettled) throw Object.assign(new Error('Run spend requires manual reconciliation.'), { code: 'spend_unsettled' });
+      try { io.append(entry); }
+      catch (error) {
+        writeError = String((error && error.code) || 'ledger_write_failed');
+        throw error;
+      }
       rows.push(entry);
       finishRun(entry);
       return entry;
     }
+    function recordStrict(e) { return appendStrict(e, false); }
 
     /* The ONE way an interrupted run's unknown spend becomes known: the Commander states what the provider charged.
        Never automatic, never a guessed or lower-bound figure. Only a receipt found unsettled at boot qualifies — a run
@@ -127,8 +164,9 @@
       const r = unsettled.get(id);
       if (!r || pending.has(id)) throw Object.assign(new Error('that run has no unsettled spend'), { code: 'not_unsettled' });
       if (typeof usd !== 'number' || !isFinite(usd) || usd < 0) throw Object.assign(new Error('the amount must be a number of dollars, 0 or more'), { code: 'bad_usd' });
+      if (writeError) throw Object.assign(new Error('Spend history must be recovered before settlement.'), { code: 'settle_write_failed' });
       try {
-        return recordStrict({ runId: id, agentId: r.agentId, turns: 0, tokens: 0, usd, model: r.model, ts: r.ts, attested: true, attestedAs: how === 'limit' ? 'limit' : 'entered' });
+        return appendStrict({ runId: id, agentId: r.agentId, turns: 0, tokens: 0, usd, model: r.model, ts: r.ts, attested: true, attestedAs: how === 'limit' ? 'limit' : 'entered' }, true);
       } catch (e) {
         // the settlement journal may already be on disk and replays at the next boot: never offer a second booking
         unsettled.delete(id);
@@ -154,6 +192,8 @@
     return {
       health,
       beginRun,
+      beginRunStrict,
+      markRunUnsettled,
       record,
       recordStrict,
       settleUnsettled,
@@ -174,7 +214,21 @@
       count() { return rows.length; },
       totalUsd() { return sum(null); },
       usdSince(ts) { ts = num(ts); return sum(r => num(r.ts) >= ts); },
-      usdForDay(now) { const n = num(now) || clock.now(); return sum(r => num(r.ts) > n - dayMs); },
+      usdForDay(now) {
+        const asOf = num(now) || clock.now();
+        const key = periodKeys(asOf).day;
+        return sum(r => num(r.ts) <= asOf && periodKeys(num(r.ts)).day === key);
+      },
+      usdForWeek(now) {
+        const asOf = num(now) || clock.now();
+        const key = periodKeys(asOf).week;
+        return sum(r => num(r.ts) <= asOf && periodKeys(num(r.ts)).week === key);
+      },
+      usdForMonth(now) {
+        const asOf = num(now) || clock.now();
+        const key = periodKeys(asOf).month;
+        return sum(r => num(r.ts) <= asOf && periodKeys(num(r.ts)).month === key);
+      },
       usdForRun(runId) { runId = str(runId); return sum(r => r.runId === runId); },
       usdForAgent(agentId) { agentId = str(agentId); return sum(r => r.agentId === agentId); },
       // provider-REPORTED totals, subscription runs included — never feed these to a cap.

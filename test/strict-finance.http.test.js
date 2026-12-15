@@ -26,6 +26,9 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
   }, { signal: AbortSignal.timeout(20000) });
   try {
     enable(f.workspace, ['qwen3.5:4b']);
+    fs.writeFileSync(path.join(f.workspace, 'finance-mode.json'), JSON.stringify({
+      version: 1, mode: 'allow-list', shadow: true, shadowStartedAt: Date.now()
+    }));
     await f.start();
     const status = await f.json('GET', '/api/finance/strict');
     assert.equal(status.status, 200);
@@ -107,18 +110,34 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
     });
     assert.equal(treasury.status, 200);
     assert.equal(treasury.body.ok, true);
-    assert.equal((await f.json('POST', '/api/quests/update', { id: mission.body.id, op: 'attest' })).status, 423);
+    const proposal = await f.json('POST', '/api/quests/update', {
+      id: mission.body.id, op: 'attest', agentId: 'security',
+      evidence: 'Reviewed the Q authentication flow and recorded findings.'
+    });
+    assert.equal(proposal.status, 200);
+    assert.equal(proposal.body.ok, true, 'finance admits an attestation proposal');
+    let updated = (await f.json('GET', '/api/quests')).body.quests.find(q => q.id === mission.body.id);
+    assert.equal(updated.status, 'open', 'an attestation proposal does not complete the quest');
+    assert.equal(updated.attest.confirmed, null, 'the proposal still awaits Commander confirmation');
+    assert.equal((await f.json('POST', '/api/quests/confirm', { id: mission.body.id, ok: true })).status, 200);
+    updated = (await f.json('GET', '/api/quests')).body.quests.find(q => q.id === mission.body.id);
+    assert.equal(updated.status, 'done', 'the quest completes only after the separate confirmation');
     assert.equal(calls().length, 0, 'creating a mission does not start inference');
     assert.throws(() => enable(f.workspace, ['other:latest']), /ownership is busy/, 'cannot activate/change policy under a live sidecar');
     assert.match((await run({})).text, /Local finance check complete/);
     assert.equal((await f.json('GET', '/api/finance/directive')).body.active, null);
     const directive = { title: 'F-00 Financial Authority Directive', text: 'Refer financial decisions to Q.' };
-    assert.equal((await f.json('POST', '/api/finance/directive', directive)).status, 400, 'activation requires confirmation');
-    const activation = await f.json('POST', '/api/finance/directive', { ...directive, confirm: true });
-    assert.equal(activation.status, 200);
-    assert.equal(activation.body.active.text, directive.text);
+    const directActivation = await f.json('POST', '/api/finance/directive', { ...directive, confirm: true });
+    assert.equal(directActivation.status, 423, 'the legacy direct-activation route is blocked by strict finance');
+    assert.equal(directActivation.body.code, 'strict_finance_blocked');
+    const noDirect = await f.json('POST', '/api/q/deployments', { action: 'invalid' });
+    assert.equal(noDirect.status, 400, 'Q deployments reach their own validation, not the finance allow-list');
+    assert.match(noDirect.body.error, /Unknown directive action/);
+    assert.equal((await f.json('POST', '/api/finance/directive', directive)).status, 423, 'direct activation remains blocked without a confirmation flag');
+    const activation = await f.json('POST', '/api/q/deployments', { action: 'create', key: 'custom:q1', title: directive.title, text: directive.text });
+    assert.equal(activation.status, 400, 'Q deployment still enforces the saved-draft and COMMS authority checks');
     assert.match((await run({})).text, /Local finance check complete/);
-    assert(calls().some(call => call.system.includes(directive.text)), 'active F-00 is included in actual inference context');
+    assert(!calls().some(call => call.system.includes(directive.text)), 'a rejected direct activation does not change run context');
     const before = calls().length;
     assert(before > 0, 'approved local inference actually reached its adapter');
     for (const body of [
@@ -128,6 +147,10 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
       { provider: 'ollama', baseUrl: paidBase },
     ]) assert.match((await run(body)).text, /Strict finance/, JSON.stringify(body));
     assert.equal(paidCalls, 0, 'primary/cloud/custom-base runs never reached the upstream');
+    const shadow = (await f.json('GET', '/api/finance/strict')).body.enforcement.migration;
+    assert.equal(shadow.shadow, true);
+    assert.ok(shadow.shadowLog.comparisons.deny_deny >= 1,
+      'shadow observation does not override the legacy strict-finance refusal');
     assert.equal(calls().length, before, 'unapproved local model did not reach Ollama');
     for (const route of ['/api/tts', '/api/plugins', '/api/browser/view/click', '/api/connectors/test/connect', '/api/budget/resume']) {
       const denied = await f.json('POST', route, {});
@@ -144,11 +167,11 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
     assert(recorded.counts.allowed > 0 && recorded.counts.blocked > 0, 'actual admissions and refusals reach the durable audit');
     await f.restart();
     const restarted = (await f.json('GET', '/api/finance/strict')).body;
-    assert.equal((await f.json('GET', '/api/finance/directive')).body.active.text, directive.text, 'F-00 survives restart');
+    assert.equal((await f.json('GET', '/api/finance/directive')).body.active, null, 'a direct activation refusal persists across restart');
     assert.match((await run({})).text, /Local finance check complete/);
-    assert(calls().at(-1).system.includes(directive.text), 'headless activation survives restart');
+    assert(!calls().at(-1).system.includes(directive.text), 'rejected F-00 text is absent after restart');
     const directiveFile = path.join(f.workspace, 'finance-directive.json');
-    const directiveRecord = fs.readFileSync(directiveFile, 'utf8');
+    fs.writeFileSync(path.join(f.workspace, 'finance-directive.required'), 'F-00\n');
     fs.writeFileSync(directiveFile, '{broken');
     assert.equal((await f.json('GET', '/api/finance/directive')).status, 503, 'corrupt F-00 is reported');
     const beforeCorruptRun = calls().length;
@@ -156,7 +179,6 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
     assert.equal(failedRun.status, 503);
     assert.match(failedRun.text, /finance directive is unavailable/i);
     assert.equal(calls().length, beforeCorruptRun, 'corrupt active F-00 must not be silently omitted from an agent run');
-    fs.writeFileSync(directiveFile, directiveRecord);
     quests = (await f.json('GET', '/api/quests')).body.quests;
     assert.equal(quests.find(q => q.id === mission.body.id).urgency, 'yellow', 'mission and urgency survive restart');
     assert.equal(quests.find(q => q.id === treasury.body.id).urgency, 'red', 'red urgency survives restart');
@@ -170,7 +192,7 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
     assert.equal(broken.enabled, true);
     assert(broken.error);
     assert.deepEqual(broken.localModels, []);
-    assert.match((await run({})).text, /Strict finance/);
+    assert.match((await run({})).text, /finance directive is unavailable/i);
     assert.equal(paidCalls, 0, 'invalid policy never fails open');
     await f.stop();
     fs.writeFileSync(policyFile, 'null');
@@ -179,7 +201,7 @@ const { enable } = require('../scripts/enable-strict-finance.cjs');
     const quit = await f.json('POST', '/api/lifecycle/quit', {});
     assert.equal(quit.status, 202, 'finance policy failure must not block graceful shutdown');
     assert.equal(quit.body.shuttingDown, true);
-    console.log('strict-finance HTTP: durable activation, local COMMS, cloud/custom model refusal, API locks, legacy-cap independence and fail-closed restart PASS');
+    console.log('strict-finance HTTP: F-00 deployment-only activation, local COMMS, cloud/custom model refusal, API locks, legacy-cap independence and fail-closed restart PASS');
   } finally {
     await f.dispose();
     await new Promise(resolve => paid.close(resolve));

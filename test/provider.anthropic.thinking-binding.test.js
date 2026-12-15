@@ -183,6 +183,15 @@ function staleHistory() {
 
   // ---- 4. strip-and-retry rescue: 'bound' (no drop_block possible: Sonnet 5.5 between_tools) ----
   {
+    const up = fakeServer(() => [{ type: 'text', text: 'not reached' }]);
+    const p = makeAnthropicProvider({ fetch: up.fetch, key: 'k', reasoningEffort: 'none' });
+    const err = await collectErr(p, {
+      model: 'claude-sonnet-5-5', messages: staleHistory(), tools: [fsTool], financeQApproval: { valid: true }
+    });
+    A.eq(up.posts.length, 1, 'an approved call does not resend a rejected thinking block');
+    A.ok(err && err.status === 400, 'the original refusal remains visible');
+  }
+  {
     const up = fakeServer(() => [{ type: 'text', text: 'recovered' }]);
     const p = makeAnthropicProvider({ fetch: up.fetch, key: 'k', reasoningEffort: 'none' });
     const history = staleHistory();

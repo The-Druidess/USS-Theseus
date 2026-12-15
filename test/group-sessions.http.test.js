@@ -95,7 +95,33 @@ const server = http.createServer((req, res) => {
     for (let n = 0; n < 150; n++) { state = await request('GET', '?id=' + judgment.id); if (state.turns[0].state === 'completed') break; await new Promise(r => setTimeout(r, 100)); }
     assert.equal(state.turns[0].state, 'completed', JSON.stringify(state));
     assert.ok(requests.some(r => (r.messages || []).some(m => m.role === 'tool' && String(m.content).includes('Executives'))));
+    const haltedGroup = await request('POST', '', { op: 'create', members: ['agent'], title: 'Halt proof' });
+    assert.equal((await fixture.json('POST', '/api/halt', {})).status, 200);
+    for (let n = 0; n < 100; n++) {
+      state = await request('GET', '?id=' + haltedGroup.id);
+      if (state.paused) break;
+      await new Promise(r => setTimeout(r, 20));
+    }
+    assert.equal(state.paused, true);
+    await fixture.restart();
+    const callsBefore = requests.length;
+    for (const body of [
+      { op: 'send', id: haltedGroup.id, key: 'halted', text: 'Start work', resume: true },
+      { op: 'control', id: haltedGroup.id, action: 'resume' },
+      { op: 'control', id: haltedGroup.id, action: 'continue' }
+    ]) {
+      const response = await fixture.json('POST', '/api/groups', body);
+      assert.equal(response.status, 409);
+      assert.match(response.body.error, /station is stopped/i);
+    }
+    assert.equal(requests.length, callsBefore, 'a persisted ship halt prevents group inference');
+    assert.equal((await fixture.json('POST', '/api/halt/resume', { confirm: true })).status, 200);
+    state = await request('GET', '?id=' + haltedGroup.id);
+    assert.equal(state.paused, true, 'ship resume does not resume a group');
+    assert.equal(state.messages.length, 0, 'a refused send is not saved');
+    assert.equal(requests.length, callsBefore, 'ship resume does not dispatch group work');
     console.log('group HTTP: brief.ask choice -> durable group card -> answer -> SAME run resumed PASS');
     console.log('group HTTP: actual runOnce -> fs.write -> immutable publish -> peer handoff -> exact file review -> restart PASS');
+    console.log('group HTTP: persistent ship halt blocks group restart until explicit resume PASS');
   } catch (e) { console.error(fixture.output().slice(-8000)); throw e; } finally { await fixture.dispose(); await new Promise(r => server.close(r)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

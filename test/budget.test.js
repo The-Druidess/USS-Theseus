@@ -23,6 +23,10 @@ const { evaluate, makeBudget } = require('../sidecar/budget.js');
   r = evaluate({ global: 100 }, { global: 120 });
   A.eq(r.blocked, 'global', 'global over cap blocks when it is the only governed scope');
 
+  r = evaluate({ day: 50, week: 500, month: 1000 }, { day: 1, week: 500, month: 1001 });
+  A.eq(r.blocked, 'week', 'weekly cap blocks before a wider monthly cap');
+  A.eq(r.scopes.month.cap, 1000, 'monthly cap is included in the decision breakdown');
+
   // overrides (resume headroom) lift the effective cap
   r = evaluate({ day: 40 }, { day: 45 }, { day: 20 });
   A.eq(r.blocked, null, 'a resume override (40+20=60) clears a 45 spend');
@@ -35,7 +39,9 @@ const { evaluate, makeBudget } = require('../sidecar/budget.js');
 }
 
 // fake ledger: completed-run spend by day-window + grand total, both injectable
-function fakeLedger(day, total) { return { usdForDay: () => day, totalUsd: () => total }; }
+function fakeLedger(day, total) {
+  return { usdForDay: () => day, usdForWeek: () => day, usdForMonth: () => day, totalUsd: () => total };
+}
 function collector() { const evs = []; return { emit: (name, payload) => evs.push({ name, payload }), evs }; }
 
 // ---- makeBudget.check(): live spend + ledger -> block + threshold emission ----
@@ -114,6 +120,14 @@ function collector() { const evs = []; return { emit: (name, payload) => evs.pus
 }
 
 // ---- resumeGuard: managed-credit hosts can fail closed before resume grants extra headroom ----
+for (const scope of ['week', 'month']) {
+  const b = makeBudget({ caps: { [scope]: 5 }, ledger: fakeLedgerFull({ [scope]: 5 }), clock: { now: () => 1 } });
+  A.eq(b.check('r1', 'a', 0, 1, null).scope, scope, scope + ' cap starts blocked');
+  A.eq(b.resume(scope, 2), 7, scope + ' resume adds finite headroom');
+  A.eq(b.check('r1', 'a', 0, 1, null), null, scope + ' cap admits a run within resumed headroom');
+  A.eq(b.status(1).overrides[scope], 2, scope + ' override is reported');
+}
+
 {
   const calls = [];
   const b = makeBudget({
@@ -137,7 +151,10 @@ function collector() { const evs = []; return { emit: (name, payload) => evs.pus
 // fuller fake ledger that also answers per-agent (the 'agent' scope) — { day, total, byAgent:{id:usd} }
 function fakeLedgerFull(o) {
   o = o || {}; const byAgent = o.byAgent || {};
-  return { usdForDay: () => o.day || 0, totalUsd: () => o.total || 0, usdForAgent: (a) => byAgent[a] || 0 };
+  return {
+    usdForDay: () => o.day || 0, usdForWeek: () => o.week || 0, usdForMonth: () => o.month || 0,
+    totalUsd: () => o.total || 0, usdForAgent: (a) => byAgent[a] || 0
+  };
 }
 
 // ---- per-agent scope: one agent's cap blocks only THAT agent (multi-agent fairness rail) ----
@@ -166,16 +183,21 @@ function fakeLedgerFull(o) {
   A.eq((b.check('r1', 'a', 3, 0, null) || {}).scope, 'day', 'a is under its own agent cap but the SHARED day pool (a3+b5=8) is exhausted');
 }
 
-// ---- the per-agent cap BLOCKS but emits NO budget.threshold ('agent' is absent from the frozen event enum) ----
+// ---- per-agent warnings identify the agent and remain isolated across runs ----
 {
   const c = collector();
   const b = makeBudget({ caps: { agent: 5 }, ledger: fakeLedgerFull({}), clock: { now: () => 0 } });
+  A.eq(b.check('r1', 'a', 4, 0, c.emit), null, '80% of the agent cap warns without blocking');
+  b.check('r1', 'a', 4.5, 0, c.emit);
+  b.check('r2', 'b', 1, 0, c.emit);
   const blk = b.check('r1', 'a', 5, 0, c.emit);
   A.eq(blk && blk.scope, 'agent', 'per-agent cap still blocks the run');
-  A.eq(c.evs.filter(e => e.name === 'budget.threshold').length, 0, 'no budget.threshold for the agent scope (stays in-contract)');
+  A.eq(c.evs.filter(e => e.name === 'budget.threshold').map(e => e.payload),
+    [{ scope: 'agent', usd: 4, cap: 5, agentId: 'a' }, { scope: 'agent', usd: 5, cap: 5, agentId: 'a' }],
+    'warn and cap emit once for the affected agent, not another agent');
 }
 
-// ---- strict vs soft scopes on UNCERTAIN spend history (the shipped $25/day rail must not brick paid runs) ----
+// ---- strict vs soft scopes on UNCERTAIN spend history ----
 {
   const begun = [];
   const uncertain = { usdForDay: () => 0, totalUsd: () => 0, health: () => ({ complete: false, durable: true }), beginRun: (id) => { begun.push(id); return true; } };
@@ -183,7 +205,7 @@ function fakeLedgerFull(o) {
   const blk = strictAll.check('r1', 'a', 0, 0);
   A.eq(blk && blk.code, 'spend_history_unavailable', 'default: every governed scope is strict -> uncertain history refuses paid dispatch');
   const softDay = makeBudget({ caps: { day: 25 }, ledger: uncertain, clock: { now: () => 0 }, strictScope: s => s !== 'day' });
-  A.eq(softDay.check('r2', 'a', 0, 0), null, 'only the SOFT shipped day rail governs -> uncertain history does not brick the run');
+  A.eq(softDay.check('r2', 'a', 0, 0), null, 'only a soft day scope governs -> uncertain history does not brick the run');
   A.ok(begun.indexOf('r2') >= 0, 'the dispatch receipt is still recorded on the soft path');
   A.eq(softDay.status(0).day.usd, null, 'status still reports the day spend as UNKNOWN (never a guessed $0)');
   const mixed = makeBudget({ caps: { day: 25, global: 100 }, ledger: uncertain, clock: { now: () => 0 }, strictScope: s => s !== 'day' });
@@ -196,5 +218,33 @@ function fakeLedgerFull(o) {
   const softKnown = makeBudget({ caps: { day: 25 }, ledger: known, clock: { now: () => 0 }, strictScope: s => s !== 'day' });
   const cap = softKnown.check('r5', 'a', 0, 0);
   A.eq(cap && cap.scope, 'day', 'with KNOWN history the soft rail still stops the run at its cap');
+  for (const scope of ['week', 'month']) {
+    const scoped = makeBudget({ caps: { [scope]: 25 }, ledger: uncertain, clock: { now: () => 0 } });
+    const blocked = scoped.check('r6', 'a', 0, 0);
+    A.eq(blocked && blocked.code, 'spend_history_unavailable', 'unknown ' + scope + ' history fails closed for its chosen cap');
+  }
+}
+
+// ---- paid-call reservations atomically hold remaining run and calendar-cap headroom ----
+{
+  const b = makeBudget({
+    caps: { day: 10, week: 15, month: 20, global: 25 },
+    ledger: fakeLedgerFull({ day: 3, week: 4, month: 5, total: 6 }),
+    clock: { now: () => 100 }
+  });
+  A.eq(b.remainingPaidUsd('r1', 'a', 2, 100, 8), 6,
+    'remaining headroom is the tightest of the run and shared calendar caps');
+  const first = b.reservePaidCall('r1', 'a', 2, 100, 4, 'paid-1', 8);
+  A.eq(first.ok, true, 'a bounded call reserves available headroom');
+  A.eq(b.remainingPaidUsd('r2', 'b', 0, 100, 8), 3,
+    'the reservation is counted against concurrent calls and shared calendar caps');
+  const second = b.reservePaidCall('r2', 'b', 0, 100, 4, 'paid-2', 8);
+  A.eq(second.ok, false, 'a concurrent call cannot reserve beyond the shared day cap');
+  first.release();
+  first.release();
+  A.eq(b.remainingPaidUsd('r2', 'b', 0, 100, 8), 7, 'reservation release is idempotent and restores shared-cap headroom');
+  A.eq(b.status(100).day.reserved, 0, 'released reservation is absent from status');
+  A.eq(b.reservePaidCall('r3', 'c', 5, 100, 4, 'paid-run-over', 8).ok, false,
+    'per-run reservation cannot exceed remaining run ceiling');
 }
 A.report('budget.test');

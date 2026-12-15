@@ -155,8 +155,8 @@ async function call(env, verb, args) {
   A.eq(ambiguous.ok, false, 'a Slack-approved removal cannot resolve a title instead of its exact ID');
   A.ok(!!env.W.get(card.id), 'the task remains after a non-ID removal request');
   const removed = await call(env, 'station.manage_task', { task: card.id, action: 'remove', exactTaskId: true });
-  A.eq(removed.ok, true, 'remove persists');
-  A.ok(env.page.save.deletedIds.indexOf(card.id) >= 0, 'its durable tombstone prevents restart resurrection');
+  A.eq(removed.ok, false, 'the ordinary station command cannot bypass Q approval');
+  A.ok(!!env.W.get(card.id), 'the task remains without a claimed removal');
 }
 
 {

@@ -27,8 +27,9 @@ Every loop obeys AGENTS.md (worktree protocol) and appends a terse dated digest 
 ## Priority if running fewer sessions
 Minimum viable set: **L1 + L3** (nothing merges wrong, nothing stays broken).
 Add **L2 + L6** next (honesty + adversarial depth). L4/L5/L7/L8 are the daily/weekly tier.
-**L11 is the only loop that repairs** — it is worth running the moment L3 has a standing red,
-and pointless when the ledger is empty.
+**L11 is the dedicated finding-repair loop** — it is worth running the moment L3 has a standing red,
+and pointless when the ledger is empty. Other loops may make the small in-lane fixes allowed below,
+except where their own lane rules are stricter.
 
 ## Rules common to every loop (read before executing any file)
 1. **Grep trunk first.** Before "fixing" anything from a plan/audit/memory claim, grep trunk
@@ -37,7 +38,8 @@ and pointless when the ledger is empty.
    pasted into the digest. Verbal claims count for zero.
 3. **Fix small things in your own lane; file big things.** A loop may fix a ≤~30-line clear
    defect in its own worktree branch and leave it for L1 to merge (gate green first). Anything
-   larger becomes a filed finding in `qa/findings/` — loops don't start feature lanes.
+   larger becomes a filed finding in `qa/findings/` — loops don't start feature lanes. L9 and L10
+   do not fix product defects in-lane; their only exception is their own tooling.
 4. **One digest line minimum per tick**, even if "no findings" — silence is indistinguishable
    from a dead session.
 5. **Never touch another agent's worktree; never edit the integration tree** (L1's merges and
@@ -56,5 +58,13 @@ Its findings go to `qa/bugs/` — a **tracked** register, unlike the machine-loc
 ```bash
 node scripts/qa/bugs.mjs --list --status open
 ```
+
+There is no automatic import from this register into the machine-local ledger used by L11.
+To route a tracked sweep finding to L11, first check its ledger digest and deduplicate, then
+use `node scripts/qa/ledger.mjs --add --json <file>` with a JSON finding containing its title,
+severity, crew, stable fingerprint, and evidence paths (including the tracked bug file and
+its reproduction). Confirm it appears in the digest before handing it to L11. Keep the
+tracked bug open until the fix is verified and update it separately; a ledger entry alone
+does not close the register.
 
 Read `loops/sweep/README.md` before launching one.

@@ -279,6 +279,21 @@ module.exports = (async () => {
 
   // unsupported-param self-heal: a 400 naming an optional param retries without it and is remembered per model
   {
+    let approvedPosts = 0;
+    const paid = makeOpenAICompatibleProvider({
+      fetch: async (_url, init) => {
+        if (!init || init.method !== 'POST') return new Response('{"data":[]}');
+        approvedPosts++;
+        return new Response('{"error":{"message":"Unknown parameter: stream_options"}}', { status: 400 });
+      },
+      baseUrl: 'https://example.test/v1'
+    });
+    let approvedError;
+    try { await collect(paid, { model: 'm', messages: [], financeQApproval: { valid: true } }); }
+    catch (error) { approvedError = error; }
+    A.eq(approvedPosts, 1, 'an approved call does not retry an unsupported parameter');
+    A.ok(approvedError && approvedError.status === 400, 'the original refusal remains visible');
+
     const calls = [];
     const fetchImpl = async (url, init) => {
       calls.push({ url, init });

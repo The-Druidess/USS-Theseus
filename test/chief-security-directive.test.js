@@ -15,7 +15,7 @@ const agentDocs = new Function('QTerminalStore', 'baseIdentity',
 
 const securityAgent = { id: 'worf', name: 'Worf', role: 'specialist' };
 const securityDocs = agentDocs(securityAgent);
-assert.match(securityDocs.manual, /CHIEF SECURITY OFFICER — LEVEL 2/);
+assert.match(securityDocs.manual, /CHIEF SECURITY OFFICER — CLEARANCE LEVEL 2/);
 for (const route of [
   /Security or legal risk:[\s\S]*report directly to Q and the responsible security authority/,
   /Directive conflict[\s\S]*report to the Chief Ops Officer/,

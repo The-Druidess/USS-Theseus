@@ -24,6 +24,25 @@ async function waitFor(pred, ticks) {
 }
 
 async function run() {
+  {
+    const sends = [], store = fakeStore(); let runs = 0, halted = true;
+    const hub = makeChannelHub({
+      runOnce: async () => { runs++; }, store, textBatchWaitMs: 0,
+      isShipHalted: () => halted,
+      send: (chatId, text) => { sends.push(text); return Promise.resolve({ ok: true }); },
+      secrets: () => ({ key: 'k', model: 'm' }), newId: idGen()
+    });
+    await hub.onInbound(dm('start work'));
+    A.eq(runs, 0, 'ship halt blocks channel runs');
+    A.ok(sends.some(text => /station is stopped/i.test(text)), 'channel reports the halt');
+    await hub.onInbound(dm('/stop'));
+    A.eq(runs, 0, 'stop remains available without starting a run');
+    halted = false;
+    await hub.onInbound(dm('start work'));
+    A.eq(runs, 1, 'explicit resume releases channel dispatch');
+    hub.close();
+  }
+
   // ---- A. happy path: tokens -> reply -> send; user+assistant persisted; inbound/delivery emitted ----
   {
     const sends = [], events = []; const store = fakeStore(); let lastRun = null;

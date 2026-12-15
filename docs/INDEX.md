@@ -1,6 +1,6 @@
 # docs/ index
 
-A map of the ~95 files in `docs/`. They fall into four buckets: **living reference**,
+A selective map of files in `docs/`. They fall into four buckets: **living reference**,
 **plans & roadmaps**, **audits & QA reports**, and **release/runbooks**.
 
 > **Code is the source of truth.** The dated audit and plan docs below capture a moment in a
@@ -15,6 +15,8 @@ A map of the ~95 files in `docs/`. They fall into four buckets: **living referen
 The docs closest to "how the thing is shaped." Still dated in spirit, but these describe
 durable structure rather than a one-time task.
 
+- **[USS Theseus Directives, December 2026](archive/USS%20Theseus%20Directives%20-%202026-12.pdf)** — Q's supplied directive reference.
+  Retain superseded editions for the ship's records; this file alone does not deploy directives.
 - **BRAIN.md** — 5-minute orientation for any session opening the repo; the fastest on-ramp to
   StarNet's core concept (local-first AI-agent harness rendered as a pixel-art station).
 - **HARNESS_ARCHITECTURE.md** — engineering reference for the sidecar/backend: the target

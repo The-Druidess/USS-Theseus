@@ -206,6 +206,7 @@ function makeSlashActions(deps) {
     'empty-backlog': 'there is nothing queued to build — /away <what to build> adds one',
     'not-granted': '"build while away" is off for this agent — /away on to turn it on',
     'bad-agent': 'that agent id is not one of your station agents',
+    'station-halted': 'the station is stopped; explicitly resume it before starting work',
     // these two come back with fired:TRUE — the shift ran and produced nothing usable. See awayAction.
     'run-failed': 'the build run itself failed',
     'no-manifest': 'the run finished but produced no valid deliverable'

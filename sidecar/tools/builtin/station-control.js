@@ -85,15 +85,32 @@
     shape: a => ({ look: lookOf(a) }), needs: a => Object.keys(a.look || {}).length ? '' : 'look.set named no look setting (e.g. {"look": {"hints": false}})',
     card: a => 'change the station\'s look: ' + clip(Object.keys(a.look || {}).map(k => k + ' ' + (typeof a.look[k] === 'object' ? JSON.stringify(a.look[k]) : a.look[k])).join(', ') || 'nothing named', 160) + '.' });
 
-  // ---- spending (Settings › SPENDING LIMITS, AI & MODELS › backup models) ----
-  // "5" / "$5" from a model is the number it means (the card and the saved value read it the same way); anything else
-  // reaches the route's own strict parse exactly as sent
-  const dollars = a => { const o = pick(a, ['perRun', 'perAgent', 'perDay', 'global']); for (const k of Object.keys(o)) if (typeof o[k] === 'string' && /^\s*\$?\d+(\.\d+)?\s*$/.test(o[k])) o[k] = Number(o[k].replace(/[\s$]/g, '')); return o; };
-  def('budget.set', { takes: '{perRun?, perAgent?, perDay?, global?} in dollars (0 = no cap, null = back to default)', power: () => true, keys: ['perRun', 'perAgent', 'perDay', 'global'],
-    card: a => { const d = dollars(a); return 'set your spending limits: ' + Object.keys(d).map(k => k + ' ' + (d[k] === 0 ? 'NO CAP' : d[k] == null ? 'default' : '$' + d[k])).join(', ') + '.'; },
-    run: (a, env) => env.route('POST', '/api/budget/caps', dollars(a)) });
-  def('budget.resume', { takes: '{scope: day|global}', power: () => true, card: a => 'grant one more cap\'s worth of headroom on the ' + clip(a.scope, 10) + ' spending pool.',
-    run: (a, env) => env.route('POST', '/api/budget/resume', { scope: a.scope }) });
+  // ---- spending proposals (the Commander alone applies a requested increase in SPENDING LIMITS) ----
+  const budgetScope = a => {
+    const raw = String(a.scope || '').trim();
+    return ({ day: 'perDay', week: 'perWeek', month: 'perMonth' })[raw] || raw;
+  };
+  const budgetProposal = a => {
+    const raw = a.amountUsd;
+    const amountUsd = typeof raw === 'string' && /^\s*\$?\d+(\.\d+)?\s*$/.test(raw) ? Number(raw.replace(/[\s$]/g, '')) : raw;
+    return { scope: budgetScope(a), amountUsd, task: a.task, reason: a.reason };
+  };
+  const budgetProposalNeeds = a => {
+    const proposal = budgetProposal(a);
+    if (!['perRun', 'perAgent', 'perDay', 'perWeek', 'perMonth', 'global'].includes(proposal.scope)) return 'provide scope, amountUsd, task, and reason; scope must be perRun, perAgent, perDay, perWeek, perMonth, or global';
+    if (typeof proposal.amountUsd !== 'number' || !Number.isFinite(proposal.amountUsd) || proposal.amountUsd <= 0) return 'provide a positive amountUsd for the requested new cap';
+    if (typeof proposal.task !== 'string' || !proposal.task.trim()) return 'provide the task this increase would fund';
+    if (typeof proposal.reason !== 'string' || !proposal.reason.trim()) return 'provide the reason this increase is needed';
+    return '';
+  };
+  def('budget.set', { takes: '{scope, amountUsd, task, reason} — propose a new total cap; this does not change limits',
+    power: () => false, watched: true, keys: ['scope'], needs: budgetProposalNeeds,
+    card: a => { const p = budgetProposal(a); return 'propose a ' + p.scope + ' cap of $' + p.amountUsd + ' for ' + clip(p.task || 'the stated task', 100) + ' for Q to approve or deny.'; },
+    run: (a, env) => env.route('POST', '/api/budget/request', budgetProposal(a)) });
+  def('budget.resume', { takes: '{scope: day|week|month|global, amountUsd, task, reason} — propose a new total cap',
+    power: () => false, watched: true, keys: ['scope'], needs: budgetProposalNeeds,
+    card: a => { const p = budgetProposal(a); return 'propose a ' + p.scope + ' cap of $' + p.amountUsd + ' for ' + clip(p.task || 'the stated task', 100) + ' for Q to approve or deny.'; },
+    run: (a, env) => env.route('POST', '/api/budget/request', budgetProposal(a)) });
   def('fallback.set', { takes: '{models: ["model id", …] | null}', card: a => a.models ? 'set your backup models to ' + clip((a.models || []).join(', '), 160) + '.' : 'reset your backup models to the default.',
     run: (a, env) => env.route('POST', '/api/fallback/chain', { models: a.models == null ? null : a.models }) });
 
@@ -371,7 +388,7 @@
   const SECTIONS = {
     crew: { page: true },   // crew, sessions, look + the options for each (the page's own state)
     // unsettled: interrupted runs whose spend is unknown — the Commander settles them in SPENDING LIMITS, never an agent
-    spending: [['GET', '/api/budget/status', j => ({ caps: j.caps, envDefaults: j.envDefaults, spentToday: j.spentToday, lifetime: j.lifetime, unsettled: j.unsettled, strictFinance: j.strictFinance })], ['GET', '/api/fallback/chain']],
+    spending: [['GET', '/api/budget/status', j => ({ caps: j.caps, envDefaults: j.envDefaults, spentToday: j.spentToday, lifetime: j.lifetime, unsettled: j.unsettled, requests: j.requests, requestsAvailable: j.requestsAvailable, strictFinance: j.strictFinance })], ['GET', '/api/fallback/chain']],
     permissions: [['GET', '/api/permissions'], ['GET', '/api/halt', j => ({ halted: j.halted })]],
     autonomy: [['GET', '/api/autonomy/posture', j => ({ summary: j.summary })], ['GET', '/api/cron', j => ({ routinesOn: j.enabled, halted: j.halted, jobs: (j.jobs || []).length })], ['GET', '/api/nightshift/focus'], ['GET', '/api/halt', j => ({ halted: j.halted })]],
     memory: [['GET', a => '/api/memory/records?agent=' + enc(a.agent || 'agent'), j => ({ agentId: j.agentId, records: (j.records || []).slice(0, 60).map(r => ({ id: r.id, kind: r.kind, title: r.title, body: clip(r.body, 160), pinned: !!r.pinned })) })],
@@ -419,6 +436,7 @@
     const rows = Object.values(A).filter(x => pre.some(p => p.endsWith('.') ? x.name.startsWith(p) : x.name === p))
       .map(x => (x.power({}) ? 'station.power' : 'station.control') + ' {"action": "' + x.name + '", "args": ' + x.takes + '}'
         + (!x.power({}) && x.power({ mode: 'full', on: true, reach: 'this-computer' }) ? '  (station.power when it widens access)' : ''));
+    if (sec === 'spending') rows.push('budget.set and budget.resume record task/reason/amount cap proposals; Q must approve before a cap changes');
     if (sec === 'spending') rows.push('an interrupted run listed in unsettled is settled by the Commander alone');
     return rows;
   }
@@ -482,14 +500,14 @@
         // run that read outside content asks before it widens the leash (permissions.js, taint.js)
         freshConsent: isPower,
         description: isPower
-          ? 'ESCALATE a station setting for the Commander — only what widens access or spending: agent.approval full, agent.reach trusted-project/this-computer, agent.away_work on, fullpower.set on, budget.set, budget.resume, autonomy.set, scheduler.set on, permission.grant, key.unattended on, key.set on, ability.set on, skill.install, deliverable.decide keep, project.trust, plugin.approve|revoke|delete, hook.approve|revoke|delete, limits.set. Only when the Commander asked for it in this conversation; refused on runs nobody is watching. Same {action, args} as station.control.'
-          : 'CHANGE a station setting for the Commander when they ask — the same change their button makes, proven saved. {action, args}: agent.model|personality|rename|skin|approval|reach|away_work|delete, session.rename|pin|archive|delete, look.set, fallback.set, permission.revoke, fullpower.set off, nightshift.focus|avoid, memory.forget|pin|edit|reset|settings, learning.set|wipe, connector.remove|refresh, ability.set, skill.set|install|uninstall, key.set|remove, spotify.disconnect, channels.notify, app.delete|rename, project.untrust|forget, checkpoint.restore, deliverable.decide, deliverables.cleanup|restore, away.queue|remove, quest.dismiss|later, channel.disconnect, browser.mode, group.configure, notifications.read|clear, estop.engage (the Commander alone resumes). station.settings section "actions" lists what each takes; read the current value first. Widening access or spending goes through station.power instead.',
+          ? 'ESCALATE a station setting for the Commander — only what widens access or spending: agent.approval full, agent.reach trusted-project/this-computer, agent.away_work on, fullpower.set on, autonomy.set, scheduler.set on, permission.grant, key.unattended on, key.set on, ability.set on, skill.install, deliverable.decide keep, project.trust, plugin.approve|revoke|delete, hook.approve|revoke|delete, limits.set. Only when the Commander asked for it in this conversation; refused on runs nobody is watching. Same {action, args} as station.control.'
+          : 'CHANGE a station setting for the Commander when they ask — the same change their button makes, proven saved. {action, args}: agent.model|personality|rename|skin|approval|reach|away_work|delete, session.rename|pin|archive|delete, look.set, budget.set|resume (durable proposals; Q approval required to change a cap), fallback.set, permission.revoke, fullpower.set off, nightshift.focus|avoid, memory.forget|pin|edit|reset|settings, learning.set|wipe, connector.remove|refresh, ability.set, skill.set|install|uninstall, key.set|remove, spotify.disconnect, channels.notify, app.delete|rename, project.untrust|forget, checkpoint.restore, deliverable.decide, deliverables.cleanup|restore, away.queue|remove, quest.dismiss|later, channel.disconnect, browser.mode, group.configure, notifications.read|clear, estop.engage (the Commander alone resumes). station.settings section "actions" lists what each takes; read the current value first. Widening access still goes through station.power.',
         schema: { type: 'object', properties: { action: { type: 'string', enum: Object.keys(A) }, args: { type: ['object', 'string'] } } },
         run: async (input, ctx) => {
           const call = readCall(input);
           const spec = A[call.action];
           if (!spec) return refuse((call.action ? 'there is no station action "' + clip(call.action, 40) + '"' : 'no action was named')
-            + ' — call it as {action, args}, e.g. {"action": "budget.set", "args": {"perDay": 5}}; station.settings section "actions" lists every action and what it takes');
+            + ' — call it as {action, args}, e.g. {"action": "budget.set", "args": {"scope": "perDay", "amountUsd": 75, "task": "finish the migration", "reason": "one more day of provider calls"}}; station.settings section "actions" lists every action and what it takes');
           const a = argsFor(spec, call.args);
           const missing = spec.needs ? spec.needs(a) : '';
           if (missing) return refuse(missing + ', so nothing was changed');
@@ -503,6 +521,7 @@
           const escalates = !!spec.power(a);
           if (escalates && !isPower) return refuse(spec.name + ' with these values widens what agents may do or spend: call station.power with the same {action, args} (the Commander approves it separately)');
           if (isPower && !escalates) return refuse(spec.name + ' with these values does not widen access: use station.control');
+          if (spec.watched && !watched) return refuse('this run is unattended; budget increase proposals must be submitted in a watched session for Q review');
           if (isPower && !watched) return refuse('this run is unattended (a routine, the night shift or a trigger): widening access or spending needs the Commander in a watched session — tell them what you would change');
           if (spec.name === 'agent.model' && a.model && a.provider && providerReady && !providerReady(String(a.provider))) {
             return refuse('the provider "' + clip(a.provider, 30) + '" is not connected on this station (no key or sign-in): the Commander connects it in Settings › AI & MODELS first');

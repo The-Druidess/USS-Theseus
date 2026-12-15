@@ -6,8 +6,8 @@
    shipped at 0 (ungoverned), and the loop's only convergence signal was the model choosing to say NOTHING-TO-DO.
 
    This walks the REAL sidecar against a mock OpenRouter and proves, end to end:
-     · a fresh station (no env, nothing saved) reports the shipped $25/day rail on /api/budget/status, marked
-       as an environment default (not a saved value) — and it is a soft rail the Commander can dial to 0
+     · a fresh station (no env, nothing saved) reports the selected $1/run and calendar spend ceilings on
+       /api/budget/status, marked as environment defaults (not saved values)
      · a full-access loop whose passes keep reporting the same "verified the files exist" text parks itself
        PAUSED after stallStopAfter passes, with the reason in words, and then spends NOTHING more
      · the next pass's prompt carried the stall nudge before it parked (the loop was told, not just stopped)
@@ -121,13 +121,17 @@ async function until(B, headers, pred, label, ms) {
     let token = await bootToken(B, B);
     let headers = { 'Content-Type': 'application/json', 'X-StarNet-Token': token, Origin: B };
 
-    // ---- RAIL 1: the shipped day cap is real, visible, honest about its source, and dial-able --------------
+    // ---- RAIL 1: the shipped spend ceilings are visible and honest about their source ---------------------
     const bs = await (await fetch(B + '/api/budget/status', { headers })).json();
-    A.eq(bs.envDefaults.perDay, 25, 'a fresh install ships a $25/day rail (no env, nothing saved)');
-    A.eq(bs.caps.perDay, 25, 'and it is the EFFECTIVE cap the governor enforces');
+    A.eq(bs.envDefaults.perRun, 1, 'a fresh install ships a $1 per-run ceiling');
+    A.eq(bs.envDefaults.perDay, 50, 'a fresh install ships a $50 calendar-day cap');
+    A.eq(bs.envDefaults.perWeek, 500, 'a fresh install ships a $500 calendar-week cap');
+    A.eq(bs.envDefaults.perMonth, 1000, 'a fresh install ships a $1,000 calendar-month cap');
+    A.eq(bs.caps.perDay, 50, 'the day cap is the effective cap the governor enforces');
     A.eq(bs.saved.perDay, undefined, 'it is not presented as something the user saved');
-    A.eq(bs.day && bs.day.cap, 25, 'the governor\'s live day pool carries it');
-    A.eq(bs.envDefaults.perRun, 0, 'per-run stays off');
+    A.eq(bs.day && bs.day.cap, 50, 'the governor\'s live day pool carries it');
+    A.eq(bs.week && bs.week.cap, 500, 'the governor\'s live week pool carries it');
+    A.eq(bs.month && bs.month.cap, 1000, 'the governor\'s live month pool carries it');
     A.eq(bs.envDefaults.perAgent, 0, 'per-agent stays off');
     A.eq(bs.envDefaults.global, 0, 'global stays off');
     // the Commander can switch it off — a rail, not a wall
@@ -139,7 +143,7 @@ async function until(B, headers, pred, label, ms) {
     // …and back to the default by clearing the saved value
     const back = await fetch(B + '/api/budget/caps', { method: 'POST', headers, body: JSON.stringify({ perDay: null }) });
     A.eq(back.status, 200, 'clearing the saved value is accepted');
-    A.eq((await (await fetch(B + '/api/budget/status', { headers })).json()).caps.perDay, 25, 'and the shipped rail is back');
+    A.eq((await (await fetch(B + '/api/budget/status', { headers })).json()).caps.perDay, 50, 'and the shipped calendar-day cap is back');
 
     // ---- RAIL 2: the stall breaker, on the exact shape of the incident --------------------------------------
     // full-access (auto) loop, no workdir (so text is its only output): the echo signal is what must catch it.

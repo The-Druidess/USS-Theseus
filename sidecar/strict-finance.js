@@ -3,6 +3,7 @@
 'use strict';
 
 const { isSafetyStop } = require('./tools/builtin/station-control.js');
+const cronGuard = require('./cron-guard.js');
 const POLICY = Object.freeze({ day: 50, week: 500, month: 1000, timezone: 'America/Phoenix' });
 const CODE = 'strict_finance_blocked';
 const READ_TOOLS = new Set([
@@ -19,7 +20,9 @@ const LOCAL_QUEST_OPS = new Set(['read', 'start', 'progress', 'attest_complete',
 const LOCAL_POST_ROUTES = new Set([
   '/api/run', '/api/cancel', '/api/run/steer', '/api/station/ack', '/api/station/claim', '/api/session',
   '/api/consent', '/api/consent/ack', '/api/consent/answer', '/api/save', '/api/save/recovery-ack',
-  '/api/roster', '/api/routing', '/api/routing/sample/stop', '/api/budget/caps', '/api/budget/settle',
+  '/api/roster', '/api/routing', '/api/routing/sample/stop', '/api/budget/caps', '/api/budget/request',
+  '/api/budget/request/review', '/api/budget/settle',
+  '/api/q/deployments',
   '/api/halt', '/api/halt/resume', '/api/activity', '/api/autonomy/posture',
   '/api/channels/slack/review',
   '/api/channels/slack/authorization',
@@ -78,8 +81,138 @@ function makeStrictFinance(opts) {
     opts.onError(error);
   }
   const enabled = () => !!config;
+  const migration = opts.migration || null;
+  function observe(surface, args, legacyDecision, legacyCode) {
+    if (!migration || typeof migration.observe !== 'function') return;
+    let action;
+    try { action = describeAction(surface, args); }
+    catch (error) {
+      if (typeof opts.onShadowError === 'function') opts.onShadowError(error);
+      return;
+    }
+    try { migration.observe(action, legacyDecision, legacyCode); }
+    catch (error) {
+      if (typeof opts.onShadowError === 'function') opts.onShadowError(error);
+    }
+  }
+  function describeAction(surface, args) {
+    if (surface === 'provider') {
+      const [provider, baseUrl, request] = args;
+      const verifiedBound = request && request.financeChargeBound && request.financeChargeBound.verified === true
+        ? request.financeChargeBound.usd : undefined;
+      return {
+        surface, operation: String(provider || '') + ':' + String(request && request.model || ''),
+        zeroCost: provider === 'ollama' && (!baseUrl || localEndpoint(baseUrl)),
+        maxChargeUsd: verifiedBound,
+        capRemainingUsd: request && request.financeCapRemainingUsd,
+        qApproval: !!(request && request.financeQApproval && request.financeQApproval.valid === true),
+        unpriced: verifiedBound === undefined
+      };
+    }
+    if (surface === 'tool') {
+      const [call, tool, ctx] = args;
+      const action = call && call.args && typeof call.args === 'object' ? call.args : {};
+      const name = String(call && call.name || '');
+      const command = String(action.command || action.script || action.shell || '');
+      const scan = command ? cronGuard.scanRoutinePrompt(command) : null;
+      const routinePrompt = /^(?:routine\.manage|routine\.create|cron\.update)$/i.test(name)
+        ? String(action.prompt || action.text || '') : undefined;
+      const destructive = /(?:delete|remove|drop|destroy|purge)/i.test(name)
+        || ['remove', 'delete', 'drop', 'destroy', 'purge'].includes(String(action.action || '').toLowerCase());
+      const physicalInput = /^(?:computer\.use|desktop\.open|input\.)/i.test(name)
+        || action.physicalInput === true;
+      const gateReadOnly = tool && tool.provenance === 'host'
+        && (READ_TOOLS.has(name) || name === 'fs.read');
+      return {
+        surface, operation: name, known: !!(name && tool && ['host', 'connector'].includes(tool.provenance)),
+        path: action.path || action.file || action.targetPath,
+        command,
+        secretExfil: !!(scan && !scan.ok && /^exfil_/.test(scan.patternId)),
+        destructive,
+        humanApproval: !!(ctx && (ctx.hostHumanApproval === true || ctx.slackApproved === true)),
+        physicalInput,
+        hostMintedFullPower: !!(ctx && (ctx.hostMintedFullPower === true || ctx.unrestrictedHost === true)),
+        hostMintedLease: !!(ctx && (ctx.hostMintedLease === true || ctx.remoteDesktopAuthorized === true
+          || ctx.physicalInputAuthorized === true)),
+        routinePrompt,
+        gateReadOnly,
+        gateMutation: !gateReadOnly && (/(?:finance|deny.?list|strict.?finance|gate)/i.test(name)
+          || /(?:finance-mode\.json|finance-shadow\.json|finance-shadow-events\.jsonl|finance-audit\.json|finance-directive(?:\.json|\.required)?|strict-finance\.js|deny-list(?:\.js|\.json)?|ship\.halt\.json)/i
+            .test(String(action.path || action.file || action.targetPath || command))),
+        directHuman: ctx && ctx.directHuman === true
+      };
+    }
+    if (surface === 'process') {
+      const [context] = args;
+      return {
+        surface, operation: 'subprocess',
+        known: !!(context && context.sandboxed === true && context.chargeBoundUsd != null),
+        path: context && (context.path || context.cwd),
+        maxChargeUsd: context && context.chargeBoundUsd,
+        capRemainingUsd: context && context.capRemainingUsd
+      };
+    }
+    if (surface === 'route') {
+      const [method, address] = args;
+      if (typeof method !== 'string' || typeof address !== 'string') {
+        return { surface, operation: 'finance route control', known: true };
+      }
+      const url = new URL(address, 'http://localhost');
+      return {
+        surface, operation: String(method || '') + ' ' + url.pathname, known: url.pathname.startsWith('/api/'),
+        gateMutation: method.toUpperCase() === 'POST' && url.pathname === '/api/finance/directive'
+      };
+    }
+    if (surface === 'authorization') {
+      const candidate = String(args[0] || '');
+      const operation = /^[a-zA-Z0-9._:-]{1,60}$/.test(candidate) ? candidate : 'authorization';
+      return { surface, operation, known: true };
+    }
+    if (surface === 'network') {
+      const [fetchImpl, input, init] = args;
+      const address = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+      const url = new URL(address);
+      const method = String(init && init.method || input && input.method || 'GET').toUpperCase();
+      const local = localEndpoint(address);
+      const slack = url.origin === 'https://slack.com'
+        && ['/api/apps.connections.open', '/api/auth.test', '/api/chat.postMessage'].includes(url.pathname);
+      return { surface, operation: method + ' ' + url.origin + url.pathname, known: local || slack, external: !local && !slack };
+    }
+    return { surface, operation: surface, known: true };
+  }
+  function withShadow(surface, fn, deniedResult) {
+    return function () {
+      const args = Array.prototype.slice.call(arguments);
+      try {
+        const value = fn.apply(this, args);
+        if (value && typeof value.then === 'function') {
+          return value.then(result => {
+            const legacyDecision = deniedResult && deniedResult(result) ? 'deny' : 'allow';
+            observe(surface, args, legacyDecision, legacyDecision === 'deny' ? CODE : null);
+            return result;
+          }, error => {
+            observe(surface, args, error && error.code === CODE ? 'deny' : 'error', error && error.code);
+            throw error;
+          });
+        }
+        const legacyDecision = deniedResult && deniedResult(value) ? 'deny' : 'allow';
+        observe(surface, args, legacyDecision, legacyDecision === 'deny' ? CODE : null);
+        return value;
+      } catch (error) {
+        observe(surface, args, error && error.code === CODE ? 'deny' : 'error', error && error.code);
+        throw error;
+      }
+    };
+  }
   function audit(decision, surface, operation) {
     return opts.audit ? opts.audit.record(decision, surface, operation) : true;
+  }
+  function auditNonBlocking(surface, operation) {
+    try { audit('allowed', surface, operation); }
+    catch (error) {
+      try { opts.onError(error); }
+      catch (reportError) { console.error('Strict finance audit error:', error, 'Reporting error:', reportError); }
+    }
   }
   function allow(surface, operation) {
     if (!audit('allowed', surface, operation)) throw refusal('financial audit storage is unavailable; execution remains blocked.');
@@ -93,6 +226,9 @@ function makeStrictFinance(opts) {
     try { url = new URL(value); } catch (_) { return false; }
     return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
       && url.port === '11434' && !url.username && !url.password;
+  }
+  function isVerifiedZeroCostProvider(provider, baseUrl) {
+    return provider === 'ollama' && (!baseUrl || localEndpoint(baseUrl));
   }
   function assertProvider(provider, baseUrl, request) {
     if (!enabled()) return;
@@ -164,17 +300,49 @@ function makeStrictFinance(opts) {
     }
     if (tool.provenance === 'host' && READ_TOOLS.has(call.name)) {
       // Telemetry must stay readable even when the audit store itself needs repair.
-      if (call.name !== 'treasury.status') allow('tool', call.name);
+      if (call.name === 'treasury.status') auditNonBlocking('tool', call.name);
+      else allow('tool', call.name);
       return;
     }
-    if (tool.provenance === 'host' && call.name === 'station.control' && isSafetyStop(call.args)) return;
-    if (tool.provenance === 'host' && ['team.interrupt', 'terminal.interrupt', 'terminal.stop', 'shell.bg.kill'].includes(call.name)) return;
-    if (tool.provenance === 'host' && call.name === 'loop.manage' && ['pause', 'stop'].includes(call.args?.action)) return;
+    if (tool.provenance === 'host' && call.name === 'station.control' && isSafetyStop(call.args)) {
+      auditNonBlocking('tool', 'station.control:safety-stop');
+      return;
+    }
+    if (tool.provenance === 'host' && call.name === 'station.control'
+        && ['budget.set', 'budget.resume'].includes(call.args && call.args.action)) {
+      let proposal = call.args.args;
+      if (typeof proposal === 'string') {
+        try { proposal = JSON.parse(proposal); } catch (_) { deny('budget requests must contain task, reason, scope, and amount.', 'tool', call.name); }
+      }
+      const keys = ['scope', 'amountUsd', 'task', 'reason'];
+      if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)
+          || Object.keys(proposal).length !== keys.length || keys.some(key => !Object.prototype.hasOwnProperty.call(proposal, key))
+          || typeof proposal.task !== 'string' || !proposal.task.trim()
+          || typeof proposal.reason !== 'string' || !proposal.reason.trim()
+          || !['perRun', 'perAgent', 'perDay', 'perWeek', 'perMonth', 'global', 'day', 'week', 'month'].includes(proposal.scope)
+          || !(typeof proposal.amountUsd === 'number' || typeof proposal.amountUsd === 'string')) {
+        deny('budget requests must contain task, reason, scope, and amount.', 'tool', call.name);
+      }
+      if (issue) deny('policy storage is unavailable or invalid.', 'tool', call.name);
+      allow('tool', call.name + ':budget-increase-request');
+      return;
+    }
+    if (tool.provenance === 'host' && ['team.interrupt', 'terminal.interrupt', 'terminal.stop', 'shell.bg.kill'].includes(call.name)) {
+      auditNonBlocking('tool', call.name);
+      return;
+    }
+    if (tool.provenance === 'host' && call.name === 'loop.manage' && ['pause', 'stop'].includes(call.args?.action)) {
+      auditNonBlocking('tool', 'loop.manage:' + call.args.action);
+      return;
+    }
     if (tool.provenance === 'host' && call.name === 'routine.manage' && typeof call.args?.action === 'string'
-        && call.args.action.trim().toLowerCase() === 'pause') return;
+        && call.args.action.trim().toLowerCase() === 'pause') {
+      auditNonBlocking('tool', 'routine.manage:pause');
+      return;
+    }
     deny('tool "' + call.name + '" has no verified zero-cost execution path. ASK/Full Power cannot override this gate.', 'tool', call.name);
   }
-  function assertProcess() {
+  function assertProcess(context) {
     if (enabled()) deny('subprocess execution is blocked because its possible charges are unbounded.', 'process', 'subprocess');
   }
   function assertAutonomyStandDown(body, current, halted) {
@@ -194,19 +362,19 @@ function makeStrictFinance(opts) {
       && Number.isInteger(posture.leashPerDay) && Number.isInteger(current.leashPerDay)
       && posture.leashPerDay >= 1 && posture.leashPerDay <= current.leashPerDay;
     if (!valid) deny('only a non-widening WAIT posture without resuming an E-STOP is approved.', 'route', 'autonomy stand-down');
-    audit('allowed', 'route', 'autonomy stand-down');
+    auditNonBlocking('route', 'autonomy stand-down');
   }
   function assertLoopStop(body) {
     if (!enabled()) return;
     if (!body || !['pause', 'stop'].includes(body.action)) {
       deny('only pausing or stopping a loop is approved.', 'route', 'loop control');
     }
-    audit('allowed', 'route', 'loop stop');
+    auditNonBlocking('route', 'loop stop');
   }
   function assertCronDisarm(body) {
     if (!enabled()) return;
     if (!body || body.enabled !== false) deny('only disarming the scheduler is approved.', 'route', 'scheduler control');
-    audit('allowed', 'route', 'scheduler disarm');
+    auditNonBlocking('route', 'scheduler disarm');
   }
   function assertRoutinePause(body) {
     if (!enabled()) return;
@@ -215,17 +383,17 @@ function makeStrictFinance(opts) {
         || Object.keys(patch).length !== 1 || patch.enabled !== false) {
       deny('only pausing a routine is approved.', 'route', 'routine control');
     }
-    audit('allowed', 'route', 'routine pause');
+    auditNonBlocking('route', 'routine pause');
   }
   function assertChannelDisconnect(body) {
     if (!enabled()) return;
     if (body && body.purge) deny('disconnecting without deleting saved credentials is approved.', 'route', 'channel disconnect');
-    audit('allowed', 'route', 'channel disconnect');
+    auditNonBlocking('route', 'channel disconnect');
   }
   function assertRemoteStop(body) {
     if (!enabled()) return;
     if (!body || body.on !== false) deny('only turning off remote access is approved.', 'route', 'remote control');
-    audit('allowed', 'route', 'remote stop');
+    auditNonBlocking('route', 'remote stop');
   }
   function assertSlackReviewAction(action, revision) {
     if (!enabled()) return;
@@ -269,12 +437,33 @@ function makeStrictFinance(opts) {
     if (!enabled()) return null;
     const url = new URL(address, 'http://localhost');
     if (method === 'GET' && url.pathname === '/api/spotify/status') return null;
-    if (method === 'POST' && ['/api/connectors/oauth/cancel', '/api/spotify/disconnect', '/api/browser/view/close'].includes(url.pathname)) return null;
-    if (method === 'POST' && /^\/api\/routing\/steptest\/[A-Za-z0-9_-]{1,80}\/stop$/.test(url.pathname)) return null;
-    if (method === 'POST' && /^\/api\/channels\/(?:telegram|discord|slack|matrix|signal)\/disconnect$/.test(url.pathname)) return null;
-    if (method === 'POST' && /^\/api\/channels\/slack\/bots\/[A-Z0-9]{2,21}\/disconnect$/.test(url.pathname)) return null;
-    if (method === 'POST' && /^\/api\/channels\/slack\/bots\/[A-Z0-9]{2,21}\/owner\/revoke$/.test(url.pathname)) return null;
-    if (method === 'POST' && /^\/api\/channels\/telegram\/bots\/\d+\/disconnect$/.test(url.pathname)) return null;
+    if (method === 'POST' && url.pathname === '/api/finance/directive') {
+      if (issue) return refusal('policy storage is unavailable or invalid.').message;
+      try { deny('F-00 activation must use the Q deployment workflow with COMMS review and Slack owner approval.', 'route', 'direct F-00 activation'); }
+      catch (error) { return error.message; }
+    }
+    if (method === 'POST' && url.pathname === '/api/q/deployments') {
+      if (issue) return refusal('policy storage is unavailable or invalid.').message;
+      try { allow('route', 'Q directive deployment'); }
+      catch (error) { return error.message; }
+      return null;
+    }
+    if (method === 'POST' && (
+      ['/api/halt', '/api/cancel', '/api/lifecycle/quit', '/api/subagents/interrupt',
+        '/api/auth/claude-cli/cancel', '/api/connectors/oauth/cancel', '/api/spotify/disconnect',
+        '/api/browser/view/close', '/api/routing/sample/stop'].includes(url.pathname)
+      || /^\/api\/routing\/steptest\/[A-Za-z0-9_-]{1,80}\/stop$/.test(url.pathname)
+      || /^\/api\/channels\/(?:telegram|discord|slack|matrix|signal)\/disconnect$/.test(url.pathname)
+      || /^\/api\/channels\/slack\/bots\/[A-Z0-9]{2,21}\/(?:disconnect|owner\/revoke)$/.test(url.pathname)
+      || /^\/api\/channels\/telegram\/bots\/\d+\/disconnect$/.test(url.pathname)
+    )) {
+      const operation = url.pathname
+        .replace(/^(\/api\/routing\/steptest\/)[A-Za-z0-9_-]{1,80}(\/stop)$/, '$1[id]$2')
+        .replace(/^(\/api\/channels\/slack\/bots\/)[A-Z0-9]{2,21}(\/(?:disconnect|owner\/revoke))$/, '$1[id]$2')
+        .replace(/^(\/api\/channels\/telegram\/bots\/)\d+(\/disconnect)$/, '$1[id]$2');
+      auditNonBlocking('route', method + ' ' + operation);
+      return null;
+    }
     if (method === 'POST' && url.pathname === '/api/channels/handoff') return null;
     if (method === 'POST' && ['/api/channels/slack/connect', '/api/channels/slack/owner/pair', '/api/channels/slack/bots/connect'].includes(url.pathname)
         || (method === 'POST' && /^\/api\/channels\/slack\/bots\/[A-Z0-9]{2,21}\/(?:connect|owner\/pair)$/.test(url.pathname))) {
@@ -287,7 +476,8 @@ function makeStrictFinance(opts) {
       audit('blocked', 'route', method + ' ' + url.pathname.match(blockedPrefix)[0]);
       return refusal('this service is suspended in local-only mode.').message;
     }
-    if (method === 'POST' && ['/api/quests/mint', '/api/quests/notes', '/api/finance/directive'].includes(url.pathname)) {
+    if (method === 'POST' && ['/api/quests/mint', '/api/quests/notes', '/api/quests/update',
+      '/api/quests/confirm', '/api/finance/directive'].includes(url.pathname)) {
       if (issue) return refusal('policy storage is unavailable or invalid.').message;
       try { allow('route', method + ' ' + url.pathname); }
       catch (error) { return error.message; }
@@ -338,7 +528,8 @@ function makeStrictFinance(opts) {
       error: issue, accountingKnown: false, periods: null,
       enforcement: { state: enabled() ? (issue ? 'LOCKED' : 'GUARDING') : 'DISABLED',
         mechanism: 'Synchronous pre-dispatch interception, not an AI monitoring loop.',
-        independentOfAdviser: true, audit: opts.audit ? opts.audit.snapshot() : null },
+        independentOfAdviser: true, audit: opts.audit ? opts.audit.snapshot() : null,
+        migration: migration && typeof migration.status === 'function' ? migration.status() : null },
       coverage: 'Starnet runtime only. Existing subscriptions, manual purchases and other applications are outside this gate.',
     };
     if (enabled() && result.enforcement.audit && !result.enforcement.audit.durable) result.enforcement.state = 'DEGRADED';
@@ -357,6 +548,26 @@ function makeStrictFinance(opts) {
     }
     return result;
   }
-  return { enabled, assertProvider, assertTool, assertProcess, assertAutonomyStandDown, assertLoopStop, assertCronDisarm, assertRoutinePause, assertChannelDisconnect, assertRemoteStop, assertSlackReviewAction, assertSlackAuthorizationChange, assertSlackAuthorized, assertSlackSocket, slackFetch, routeRefusal, fetch: fetchGuard, status };
+  return {
+    enabled,
+    isVerifiedZeroCostProvider,
+    assertProvider: withShadow('provider', assertProvider),
+    assertTool: withShadow('tool', assertTool),
+    assertProcess: withShadow('process', assertProcess),
+    assertAutonomyStandDown: withShadow('route', assertAutonomyStandDown),
+    assertLoopStop: withShadow('route', assertLoopStop),
+    assertCronDisarm: withShadow('route', assertCronDisarm),
+    assertRoutinePause: withShadow('route', assertRoutinePause),
+    assertChannelDisconnect: withShadow('route', assertChannelDisconnect),
+    assertRemoteStop: withShadow('route', assertRemoteStop),
+    assertSlackReviewAction: withShadow('authorization', assertSlackReviewAction),
+    assertSlackAuthorizationChange: withShadow('authorization', assertSlackAuthorizationChange),
+    assertSlackAuthorized: withShadow('authorization', assertSlackAuthorized),
+    assertSlackSocket: withShadow('authorization', assertSlackSocket),
+    slackFetch: withShadow('network', slackFetch),
+    routeRefusal: withShadow('route', routeRefusal, value => typeof value === 'string' && value.length > 0),
+    fetch: withShadow('network', fetchGuard),
+    status
+  };
 }
 module.exports = { POLICY, CODE, validateConfig, periodKeys, calendarTotals, makeStrictFinance };

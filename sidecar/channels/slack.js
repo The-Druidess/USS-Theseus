@@ -42,16 +42,17 @@
     if (ev.bot_id || ev.subtype) return null;                      // never act on a bot/self/edited/system message
     if (typeof ev.text !== 'string' || !ev.text) return null;      // non-text -> deliver nothing
     if (!ev.channel || !ev.user) return null;
-    return {
-      message: {
-        chatId: String(ev.channel),
-        chatType: ev.channel_type === 'im' ? 'dm' : 'group',       // DMs owner-gated; channels need the allowlist
-        userId: String(ev.user),
-        userName: String(ev.user),
-        text: ev.text,
-        messageId: String(ev.ts || '')     // the adapter stamps ts from its injected clock
-      }
+    const message = {
+      chatId: String(ev.channel),
+      chatType: ev.channel_type === 'im' ? 'dm' : 'group',       // DMs owner-gated; channels need the allowlist
+      userId: String(ev.user),
+      userName: String(ev.user),
+      text: ev.text,
+      messageId: String(ev.ts || '')     // the adapter stamps ts from its injected clock
     };
+    if (ev.forwarding_metadata || (ev.message && ev.message.forwarding_metadata)) message.forwarded = true;
+    if (ev.thread_ts && String(ev.thread_ts) !== String(ev.ts || '')) message.threadId = String(ev.thread_ts);
+    return { message };
   }
 
   function makeSlackAdapter(opts) {

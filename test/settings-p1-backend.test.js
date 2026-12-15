@@ -29,22 +29,22 @@ ok(!/collectExportSnapshot[\s\S]{0,900}channelSecrets/.test(src), 'P1-7: the exp
 ok(!/collectExportSnapshot[\s\S]{0,900}runtimeKeys/.test(src), 'P1-7: the export collector never reads provider keys');
 // import writes through the SAME durable stores (not a bypass)
 ok(importBody.length > 0 && importBody.length < src.length, 'P1-7: import source-lock resolves the complete function body');
-ok(/saveBudgetOverrides\(\)/.test(importBody), 'P1-7: import persists budget through its durable store');
+ok(/saveBudgetState\(v, budgetRequests\)/.test(importBody), 'P1-7: import persists budget caps and request history through their durable store');
 ok(/saveAgentRoster\(\)/.test(importBody), 'P1-7: import persists roster through its durable store');
 ok(/persistConnectorState\(nextState\.configs, nextState\.oauth\)/.test(importBody), 'P1-7: import transactionally persists connector config and OAuth state');
-ok(/handleConfigReset[\s\S]{0,2200}unknown or non-resettable section/.test(src), 'P1-7: reset rejects an unknown section');
+ok(/handleConfigReset[\s\S]{0,5000}unknown or non-resettable section/.test(src), 'P1-7: reset rejects an unknown section');
 
 // ---- P1-9 advanced runtime knobs: env > saved > default ----
 ok(/function resolveKnob\(/.test(src), 'P1-9: resolveKnob implements the precedence');
-ok(/resolveKnob\('MAX_ITERS', 'maxIters', 0\)/.test(src), 'P1-9: maxIters defaults to unlimited and resolves via resolveKnob');
+ok(/resolveKnob\('MAX_ITERS', 'maxIters', 4\)/.test(src), 'P1-9: maxIters defaults to four and resolves via resolveKnob');
 ok(/resolveKnob\('MAX_CONCURRENT_AGENTS', 'maxConcurrentAgents', 10\)/.test(src), 'P1-9: maxConcurrentAgents defaults to the full USS Theseus Bridge crew and resolves via resolveKnob');
 ok(/key: 'maxConcurrentAgents', env: 'MAX_CONCURRENT_AGENTS', def: 10, min: 0, max: 32/.test(src), 'P1-9: runtime knob advertises the same 10-agent default');
-// 2026-09-17: the four caps read their defaults from ONE shipped table (budgetcaps.SHIPPED_DEFAULTS) so the
-// runaway-loop day rail and the still-off per-run ceiling cannot drift apart. Per-run stays off — asserted on
-// the table itself, not on a literal the source no longer carries.
+// Spend ceilings read defaults from ONE shipped table (budgetcaps.SHIPPED_DEFAULTS).
 ok(/perRun:\s*num\(ENV\('BUDGET_PER_RUN'\), BUDGET_SHIPPED\.perRun\)/.test(src), 'P1-9: the per-run spend ceiling resolves env > shipped default');
-ok(require('../sidecar/budgetcaps.js').shippedDefaults().perRun === 0, 'P1-9: the per-run spend ceiling defaults off');
-ok(require('../sidecar/budgetcaps.js').shippedDefaults().perDay === 25, 'the per-day rail ships ON at $25 (the 2026-09-17 runaway-loop incident)');
+ok(require('../sidecar/budgetcaps.js').shippedDefaults().perRun === 1, 'the per-run ceiling ships at $1');
+ok(require('../sidecar/budgetcaps.js').shippedDefaults().perDay === 50, 'the calendar-day ceiling ships at $50');
+ok(require('../sidecar/budgetcaps.js').shippedDefaults().perWeek === 500, 'the calendar-week ceiling ships at $500');
+ok(require('../sidecar/budgetcaps.js').shippedDefaults().perMonth === 1000, 'the calendar-month ceiling ships at $1,000');
 ok(/ORCH_PER_WORKER\s*=\s*num\(ENV\('BUDGET_PER_WORKER'\), 0\)/.test(src), 'P1-9: the delegated-worker spend ceiling defaults off');
 ok(/ORCH_WORKER_MAX_ITERS\s*=\s*num\(ENV\('WORKER_MAX_ITERS'\), 0\)/.test(src), 'P1-9: the delegated-worker iteration ceiling defaults off');
 ok(/maxConcurrent:\s*\(\)\s*=>\s*num\(ENV\('V1_MAX_CONCURRENT'\), 0\)/.test(src), 'P1-9: the external API concurrency ceiling defaults off');

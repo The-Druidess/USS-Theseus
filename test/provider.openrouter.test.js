@@ -90,6 +90,20 @@ async function collect(provider, req) { const out = []; for await (const e of pr
   // G. a transient 503 is retried, then streams normally (no tokens lost — retry is pre-stream).
   //    Count only /chat/completions POSTs — a cold-catalog run also fires ONE background /models re-warm GET.
   {
+    for (const failure of ['network', '503']) {
+      let posts = 0, caught;
+      const fetch = async (_url, init) => {
+        if (!init || init.method !== 'POST') return new Response('{"data":[]}');
+        posts++;
+        if (failure === 'network') throw new Error('network failure');
+        return new Response('{"error":{"message":"overloaded"}}', { status: 503 });
+      };
+      try { await collect(makeOpenRouterProvider({ fetch, key: 'k' }), { model: 'm', messages: [], financeQApproval: { valid: true } }); }
+      catch (error) { caught = error; }
+      A.eq(posts, 1, 'approved call attempts one POST after ' + failure);
+      A.ok(caught, failure + ' remains visible to the caller');
+    }
+
     let calls = 0;
     const flaky = async (url) => {
       if (!/chat\/completions/.test(url)) return new Response('{"data":[]}', { status: 200 });   // ignore the re-warm /models GET
@@ -268,6 +282,18 @@ async function collect(provider, req) { const out = []; for await (const e of pr
   //     max_tokens clamped to 90% of N — a funded-but-small balance must run, not strand. A genuinely broke
   //     account (afford < 1024) keeps the honest fail-fast 402.
   {
+    let approvedPosts = 0;
+    const paid = async (url, opts) => {
+      if (!opts || opts.method !== 'POST') return new Response('{"data":[]}');
+      approvedPosts++;
+      return new Response('{"error":{"message":"can only afford 51917"}}', { status: 402 });
+    };
+    let approvedError;
+    try { await collect(makeOpenRouterProvider({ fetch: paid, key: 'k' }), { model: 'm', messages: [], financeQApproval: { valid: true } }); }
+    catch (error) { approvedError = error; }
+    A.eq(approvedPosts, 1, 'a one-use approved call does not self-heal into another POST');
+    A.ok(approvedError && approvedError.status === 402, 'the original refusal remains visible');
+
     let bodies = [];
     const lowCredit = async (url, opts) => {
       bodies.push(JSON.parse(opts.body));

@@ -1,12 +1,8 @@
 /* sidecar/inputpolicy.js — host authority for physical-input isolation.
 
-   Every current runOnce flow is synthetic-only. This module removes physical computer.use and
-   real-screen desktop.open from the resolved capability set before provider tool definitions
-   are built and stamps the dispatch context with an explicit deny. Prompt text, isTask,
-   surface:'interactive', Full Access, and permanent consent are deliberately irrelevant.
-
-   A future attended-control feature must be a separate host-minted, one-shot runId+callId lease;
-   it must not weaken these ordinary task/autonomous/test helpers. */
+   Physical computer.use and real-screen desktop.open are withheld unless the host grants
+   Full Power or authorized remote-owner desktop control. Prompt text and ordinary consent
+   cannot mint that authority; dispatch rechecks the applicable authority. */
 'use strict';
 
 const REAL_DESKTOP_TOOLS = new Set(['computer.use', 'desktop.open']);
@@ -37,7 +33,7 @@ const IMPACT_SET = new Set(Object.keys(IMPACTS).map(k => IMPACTS[k]));
 // it cannot even call what it finds, it only makes it advertisable. Same live-caught failure as 'taskbrief'
 // above: without an entry here it fell through to EXTERNAL_UNKNOWN and the authority layer refused it, so
 // every DEFERRED tool became permanently unreachable while looking, from the outside, merely "not found".
-const SAFE_BUILTIN_CAPS = new Set(['compute', 'cabinet', 'memory', 'quest', 'studio', 'orchestrator', 'taskbrief', 'toolsearch', 'code', 'stationinfo']);
+const SAFE_BUILTIN_CAPS = new Set(['compute', 'cabinet', 'memory', 'quest', 'studio', 'orchestrator', 'taskbrief', 'toolsearch', 'code', 'stationinfo', 'crewdirective']);
 
 function impactOfTool(tool) {
   tool = tool || {};
@@ -93,9 +89,8 @@ function makeRunAuthority(opts) {
      gets the SAME impact-gate reach as an authenticated owner DM (external-unknown, media-control, and the
      host process unattended) on EVERY surface. Host-sourced only: the composition root reads it from the
      token-gated persisted store — never from prompt text, model output, or a consent grant, which is why it
-     may widen what a cached "Full access" click deliberately must not. The ONE thing it does not mint is the
-     remote-desktop lease: physical mouse/real-screen control still requires the host-minted desktop pairing
-     (it takes over the user's live pointer — a switch cannot prove someone is watching). */
+     is host-minted Full Power. It does not mint a remote-owner desktop pairing; those remain distinct
+     authority paths. */
   const masterBypass = !!opts.masterBypass;
   // PER-AGENT FULL ACCESS is live authority, not a prompt-cache hint. Accept a thunk so selecting Full Access
   // while a run is paused takes effect on that run's very next tool call; revocation is equally immediate.
@@ -273,7 +268,7 @@ function enforceSyntheticOnly(resolved, remoteDesktopAuthorized) {
    manual.read) its prompt tells it to call. Named, never derived ("every family without a row"): that would fail
    OPEN for 'code' (execute + consent, the SECURITY STOPGAP in tools/builtin/code.js) and 'apps' (deferred write
    tools), which a restricted routine deliberately does NOT keep — and for any family added later. */
-const TOOLSET_FREEBIES = new Set(['quest', 'toolsearch', 'taskplan', 'deliverable', 'stationinfo', 'routinescratch']);
+const TOOLSET_FREEBIES = new Set(['quest', 'toolsearch', 'taskplan', 'deliverable', 'stationinfo', 'routinescratch', 'crewdirective']);
 
 /* Per-run toolsets are attenuation only: null preserves the station grant, while an explicit array
    intersects it. Compute and the TOOLSET_FREEBIES above are not toggleable tool families. */

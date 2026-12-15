@@ -48,7 +48,12 @@ rule + pre-hop cost check. Every bubble is a real `runOnce`. Nothing is synthesi
    doctrine, `skynet-design-principles`). The hop trace line is a pure reducer over real `agent.run.*`.
 2. **Managed credits reserve the wallet** (`no-default-usage-limits-lane`): an uncapped run reserves the
    whole wallet and a second concurrent run refuses. Rooms REQUIRE a per-hop cap (`policy.hopUsd`) —
-   a deliberate, visible carve-out. Sequential by default; parallel `@all` opt-in only.
+   a deliberate, visible carve-out. For a managed hop, pass that positive cap through the normal run
+   admission path: the reservation is limited by the hop cap, applicable narrower run limits, and
+   available wallet balance. A missing or invalid hop cap must not fall through to an uncapped room hop.
+   The cap does not bypass wallet admission or other spending controls; concurrent hops each need their
+   own reservation. Sequential by default; parallel `@all` opt-in only. This describes the planned Rooms
+   implementation, not a feature currently shipped.
 3. **Peer text is data.** Wrap peer-authored text `[peer:<agentId>|run <id>]`; handoff prompt says it is a
    request within the room brief, not Commander authority. Acting agent's own `approvalMode` still gates
    writes/shell. Draft-only classes (support, inbox) stay draft-only inside rooms.

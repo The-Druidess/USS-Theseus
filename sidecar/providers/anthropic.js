@@ -606,6 +606,7 @@
       try { res = await requestWithRetry(body, req.signal, provider.runtime.preStreamRetries(req, RETRY_DELAYS.length)); }
       catch (e) {
         if (isAbort(e, req.signal)) return;
+        if (req.financeQApproval) throw e;
         /* THINKING RESCUE (#73) — ONE resend, never a loop. A 400 is refused before generation, so it bills nothing
            and no event has been yielded yet: the loop sees a single attempt and books a single usage. Two shapes:
              'bound' — a replayed thinking block no longer matches its conversation prefix (a model outside

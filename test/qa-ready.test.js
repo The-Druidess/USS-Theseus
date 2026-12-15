@@ -34,7 +34,8 @@ function greenArtifacts() {
   return {
     ledger: { ok: true, counts: { P0: 0, P1: 0, P2: 3 } },
     bugs: { counts: { P0: 0, P1: 0, P2: 7 } },
-    guardian: { stampIso: FRESH, trunkHead: TRUNK, result: 'green', gatesRan: ['test-fast', 'shoot', 'golden', 'audit', 'journeys'], gatesSkipped: [] },
+    guardian: { stampIso: FRESH, trunkHead: TRUNK, result: 'green', gatesRan: ['test-fast', 'http-e2e', 'shoot', 'golden', 'audit', 'journeys'], gatesSkipped: [],
+      gates: [{ id: 'http-e2e', exitCode: 0, startedAt: FRESH, completedAt: FRESH }] },
     journeys: { stampIso: FRESH, trunkHead: TRUNK, result: 'pass', passed: 120, total: 120, fullSuite: true },
     beginner: { stampIso: FRESH, trunkHead: TRUNK, result: 'PASS', mode: 'ui-only', totalMs: 84000 },
     installed: {
@@ -171,22 +172,35 @@ function greenCfg() {
 
   // trunk drift: the guardian ran 4 commits behind current head -> "has not seen current trunk".
   const driftCfg = Object.assign(greenCfg(), { currentTrunk: 'def99999', trunkDrift: 4 });
-  const drift = checkGuardian({ stampIso: FRESH, trunkHead: 'abc12345', result: 'green', gatesRan: ['test-fast', 'shoot', 'golden', 'audit', 'journeys'], gatesSkipped: [] }, driftCfg);
+  const drift = checkGuardian({ ...greenArtifacts().guardian, trunkHead: 'abc12345' }, driftCfg);
   A.eq(drift.ok, false, 'a green cycle behind current trunk is NOT READY');
   A.ok(/has not seen current trunk/.test(drift.reason), 'the reason is "guardian has not seen current trunk"');
   A.ok(/4 commit/.test(drift.reason), 'the drift distance is stated');
 
   // drift within tolerance passes when maxTrunkDrift is raised.
   const tolCfg = Object.assign(greenCfg(), { currentTrunk: 'def99999', trunkDrift: 2, maxTrunkDrift: 5 });
-  A.eq(checkGuardian({ stampIso: FRESH, trunkHead: 'abc12345', result: 'green', gatesRan: ['test-fast', 'shoot', 'golden', 'audit', 'journeys'], gatesSkipped: [] }, tolCfg).ok, true, 'drift within maxTrunkDrift passes');
+  A.eq(checkGuardian({ ...greenArtifacts().guardian, trunkHead: 'abc12345' }, tolCfg).ok, true, 'drift within maxTrunkDrift passes');
 
   // a git failure to compute drift is fail-closed.
   const errCfg = Object.assign(greenCfg(), { driftError: 'git rev-list failed' });
-  A.eq(checkGuardian({ stampIso: FRESH, trunkHead: 'abc12345', result: 'green', gatesRan: ['test-fast', 'shoot', 'golden', 'audit', 'journeys'], gatesSkipped: [] }, errCfg).ok, false, 'a drift-compute error is fail-closed (NOT READY)');
+  A.eq(checkGuardian({ ...greenArtifacts().guardian, trunkHead: 'abc12345' }, errCfg).ok, false, 'a drift-compute error is fail-closed (NOT READY)');
 
   const falseZero = Object.assign(greenCfg(), { trunkDrift: 0 });
-  A.eq(checkGuardian({ stampIso: FRESH, trunkHead: 'b'.repeat(40), result: 'green', gatesRan: ['test-fast', 'shoot', 'golden', 'audit', 'journeys'], gatesSkipped: [] }, falseZero).ok, false,
+  A.eq(checkGuardian({ ...greenArtifacts().guardian, trunkHead: 'b'.repeat(40) }, falseZero).ok, false,
     'a different guardian SHA cannot pass merely because one-way drift was zero');
+
+  const guardian = greenArtifacts().guardian;
+  for (const gates of [
+    [], [{ id: 'http-e2e', exitCode: 1, startedAt: FRESH, completedAt: FRESH }],
+    [{ id: 'http-e2e', exitCode: 0, startedAt: STALE, completedAt: FRESH }],
+    [{ id: 'http-e2e', exitCode: 0, startedAt: FRESH, completedAt: iso(NOW) }],
+    [{ id: 'http-e2e', exitCode: 0, startedAt: iso(NOW), completedAt: FRESH }],
+    [{ id: 'http-e2e', exitCode: 0, completedAt: FRESH }],
+    [guardian.gates[0], guardian.gates[0]]
+  ]) {
+    A.eq(checkGuardian({ ...guardian, gates }, cfg).ok, false, 'missing, failed, stale, future or duplicate smoke evidence cannot pass');
+  }
+  A.eq(checkGuardian({ ...guardian, gatesRan: ['test-fast'] }, cfg).ok, false, 'a smoke not listed as run cannot pass');
 }
 
 /* ─── F. journeys + beginner + installed check semantics ─── */

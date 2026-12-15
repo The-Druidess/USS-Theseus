@@ -7,10 +7,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { makeGroupSessions } = require('../sidecar/group-sessions.js');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-repair-'));
-let sequence = 0, execute = null, crew;
+let sequence = 0, execute = null, crew, shipHalted = false;
 const seen = [];
 const deps = { fs, path, root, now: () => ++sequence, id: () => 'r' + (++sequence), log: () => {},
   roster: () => crew,
+  isShipHalted: () => shipHalted,
   execute: async o => { seen.push(o); o.emit('agent.run.start', { runId: o.runId }); return execute(o); },
   readFile: async () => ({ name: 'f.md', content: 'aGk=', bytes: 2, hash: 'h' }),
   decodeFile: f => ({ text: Buffer.from(f.content, 'base64').toString() }), uploadFile: (name, content) => ({ name, content, hash: 'h' + content.length }) };
@@ -146,6 +147,35 @@ async function waitFor(fn) { for (let n = 0; n < 200; n++) { if (await fn()) ret
     // ---- the station-wide list says what is waiting on the Commander ----
     const listed = (await api.list()).groups.find(x => x.id === q.id);
     for (const k of ['updatedAt', 'approvals', 'questions', 'busy', 'paused']) assert.ok(k in listed, 'list carries ' + k);
+
+    // A group-level resume must not bypass the persistent station-wide halt.
+    const stopped = await api.create({ members: ['agent'] });
+    execute = async o => new Promise(resolve => {
+      if (o.signal.aborted) resolve(finish(''));
+      else o.signal.addEventListener('abort', () => resolve(finish('')), { once: true });
+    });
+    await api.send(stopped.id, { key: 'before-halt', text: 'start work' });
+    await waitFor(async () => (await api.get(stopped.id)).turns.some(t => t.state === 'running'));
+    shipHalted = true;
+    await api.halt(); await api.idle(stopped.id);
+    const stoppedState = await api.get(stopped.id);
+    const stoppedTurn = stoppedState.turns[0].id, executed = seen.length;
+    assert.equal(stoppedState.paused, true);
+    for (const action of ['resume', 'continue', 'retry']) {
+      await assert.rejects(api.control(stopped.id, { action, turnId: stoppedTurn }), e => e.code === 'SHIP_HALTED' && e.status === 409);
+    }
+    await assert.rejects(api.send(stopped.id, { key: 'during-halt', text: 'restart', resume: true }), e => e.code === 'SHIP_HALTED');
+    await assert.rejects(api.answerQuestion(stopped.id, { questionId: 'missing', text: 'answer' }), e => e.code === 'SHIP_HALTED');
+    await api.control(stopped.id, { action: 'stop-all' });
+    assert.equal((await api.get(stopped.id)).messages.length, stoppedState.messages.length, 'rejected work does not add a message');
+    assert.equal(seen.length, executed, 'no group work restarts while the ship is stopped');
+    shipHalted = false;
+    await api.sweep(); await api.idle(stopped.id);
+    assert.equal((await api.get(stopped.id)).paused, true, 'ship resume alone does not restart a paused group');
+    assert.equal(seen.length, executed);
+    execute = async () => finish('resumed');
+    await api.send(stopped.id, { key: 'after-halt', text: 'continue now', resume: true }); await api.idle(stopped.id);
+    assert.equal(seen.length, executed + 1, 'a new explicit group request can run after ship resume');
 
     // ---- E-STOP never throws synchronously, even on a corrupt store ----
     fs.writeFileSync(path.join(root, 'group-sessions.json'), '{not json');

@@ -82,7 +82,7 @@ function stubs() {
   A.ok(/'Approve once'/.test(card) && /'Deny'/.test(card) && !/'Always'|'Full access'/.test(card), 'the station.power card offers Approve once and Deny only');
 
   // ---- a phone / non-owner run never escalates ----
-  A.ok(standingWorkEscalates('station.power', { action: 'budget.set', args: { perDay: 5 } }) && standingWorkEscalates('station_power', {}), 'station.power is withheld from phone and non-owner runs');
+  A.ok(standingWorkEscalates('station.power', {}) && standingWorkEscalates('station_power', {}), 'station.power remains withheld from phone and non-owner runs');
   A.ok(standingWorkEscalates('station.control', { action: 'nightshift.focus', args: { ref: 'goal' } }), 'pointing autonomy at work is withheld too');
   A.ok(!standingWorkEscalates('station.control', { action: 'nightshift.focus', args: { clear: true } }) && !standingWorkEscalates('station.control', { action: 'session.pin', args: {} }), 'clearing it, or an ordinary change, is not');
 

@@ -75,12 +75,13 @@ console.log('spend admission: receipt failure, repeated checks, independent sett
   assert.ok(!('attested' in metered)&&!('attestedAs' in metered),'a metered row carries no attestation');
 }
 {
-  // a run that is live in this process can never be settled from outside, even under a boot receipt's runId
+  // An interrupted run ID cannot be reused to overwrite its durable receipt or book guessed spend.
   const L=makeLedger({clock,io:{readAll:()=>[],unsettled:()=>[{runId:'x',agentId:'a'}],append(){},beginRun(){},finishRun(){}}});
-  L.beginRun('x','a');assert.throws(()=>L.settleUnsettled('x',1),e=>e.code==='not_unsettled');
-  // a booked row for that run settles it exactly as the next boot would read it
-  L.record({runId:'x',usd:0.2});assert.equal(L.unsettledRuns().length,0);assert.equal(L.health().complete,true);
-  assert.equal(L.pendingRuns(),0,'a booked run is no longer pending');
+  assert.equal(L.beginRun('x','a'),false,'an unsettled run ID cannot start again');
+  assert.throws(()=>L.record({runId:'x',usd:0.2}),e=>e.code==='spend_unsettled');
+  assert.equal(L.health().complete,false);
+  L.settleUnsettled('x',0.2);assert.equal(L.unsettledRuns().length,0);assert.equal(L.health().complete,true);
+  assert.equal(L.pendingRuns(),0,'manual settlement does not create an active run');
 }
 {
   // a failed settlement write may have journaled: never offer a second booking; say a restart recovers it

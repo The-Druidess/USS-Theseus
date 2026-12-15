@@ -28,6 +28,7 @@ function fixture(options = {}) {
   const fs = memFs();
   const store = makeChannelStore({ fs, pathMod: path, root: path.join('test', 'channels'), clock: { now: () => 1000 } });
   const pending = new Map(), sent = [], decisions = [];
+  let runs = 0;
   let messageId = 0;
   const hostAsk = o => {
     let rows = pending.get(o.runId);
@@ -46,8 +47,13 @@ function fixture(options = {}) {
   };
   const hub = makeChannelHub({
     channel: 'slack', store, newId: () => crypto.randomUUID(),
+    now: typeof options.now === 'function' ? options.now : () => Date.now(),
     authorizeSlackAgent: options.authorize || (() => ({ ok: true })),
     isOwner: m => m.userId === 'owner',
+    budgetReviewChannelId: options.budgetReviewChannelId,
+    budgetReviewReady: options.budgetReviewReady || (() => true),
+    onBudgetReview: options.onBudgetReview,
+    onPaidCallReview: options.onPaidCallReview,
     roster: () => [{ agentId: 'agent', name: 'COMMANDER' }, { agentId: 'worker', name: 'WORKER' }],
     secrets: () => ({ key: 'k', model: 'm', configured: true, agentId: 'agent' }),
     classify: () => false, askConsent: hostAsk, resolveConsent: resolve,
@@ -61,6 +67,7 @@ function fixture(options = {}) {
       return { ok: true, messageId: String(++messageId) };
     },
     runOnce: options.runOnce || (async o => {
+      runs++;
       const result = await o.prompt({ name: 'fs.write', args: { path: options.long ? 'x'.repeat(5000) : 'notes.md' } }, { scope: 'write' });
       decisions.push({ chatId: o.deliveryOrigin.chatId, result });
       o.emit('agent.token', { delta: 'done' });
@@ -77,7 +84,7 @@ function fixture(options = {}) {
     await sleep(5);
     return /permission allow ([A-Za-z0-9_-]+)/.exec(sent.find(s => s.chatId === chatId && s.text.startsWith('Permission needed:')).text)[1];
   }
-  return { hub, store, fs, sent, decisions, pending, inbound, optIn, tokenFor };
+  return { hub, store, fs, sent, decisions, pending, inbound, optIn, tokenFor, runs: () => runs };
 }
 
 (async () => {
@@ -318,6 +325,128 @@ function fixture(options = {}) {
     f.hub.close();
     await run.catch(() => {});
     assert.equal(f.decisions[0].result, 'deny', 'disconnect denies the pending request');
+  }
+  {
+    let now = 1000;
+    const reviews = [];
+    const f = fixture({
+      budgetReviewChannelId: 'CMAILPOD',
+      now: () => now,
+      onBudgetReview: async review => { reviews.push(review); return { ok: true }; }
+    });
+    const started = await f.hub.requestBudgetReview({
+      id: 'budget-req-1', scope: 'perWeek', amountUsd: 600,
+      task: 'finish migration', reason: 'complete provider calls', requestedDecision: 'approve'
+    });
+    assert.equal(started.ok, true, 'the review prompt is delivered to the configured channel');
+    const prompt = f.sent.find(message => message.chatId === 'CMAILPOD' && message.text.includes('Budget proposal requires'));
+    const token = prompt && /budget approve ([A-Za-z0-9_-]+)/.exec(prompt.text)[1];
+    assert.ok(token, 'the prompt includes a one-use decision token');
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'other', text: 'budget approve ' + token, messageId: 'wrong-user' });
+    await f.hub.onInbound({ chatId: 'COTHER', chatType: 'group', userId: 'owner', text: 'budget approve ' + token, messageId: 'wrong-channel' });
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'budget approve ' + token, messageId: 'forwarded', forwarded: true });
+    assert.equal(reviews.length, 0, 'wrong identity, wrong channel, and forwarded text cannot decide');
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'budget approve ' + token, messageId: 'q-approval' });
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'budget approve ' + token, messageId: 'replay' });
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'ordinary validator discussion', messageId: 'discussion' });
+    assert.deepEqual(reviews, [{
+      requestId: 'budget-req-1', decision: 'approve', userId: 'owner',
+      channelId: 'CMAILPOD', messageId: 'q-approval'
+    }], 'the paired owner identity can decide once from the configured channel');
+    assert.equal(f.runs(), 0, 'messages in #mailpod never start an agent run');
+    f.hub.close();
+
+    const expired = fixture({
+      budgetReviewChannelId: 'CMAILPOD',
+      now: () => now,
+      onBudgetReview: async review => { reviews.push(review); return { ok: true }; }
+    });
+    const stale = await expired.hub.requestBudgetReview({
+      id: 'budget-req-2', scope: 'perDay', amountUsd: 60,
+      task: 'finish migration', reason: 'complete provider calls', requestedDecision: 'approve'
+    });
+    const stalePrompt = expired.sent.find(message => message.chatId === 'CMAILPOD' && message.text.includes('Budget proposal requires'));
+    const staleToken = /budget approve ([A-Za-z0-9_-]+)/.exec(stalePrompt.text)[1];
+    now = stale.expiresAt;
+    await expired.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'budget approve ' + staleToken, messageId: 'expired' });
+    assert.equal(reviews.length, 1, 'expired Slack tokens cannot decide');
+    expired.hub.close();
+  }
+  {
+    let now = 1000;
+    const reviews = [];
+    const f = fixture({
+      budgetReviewChannelId: 'CMAILPOD',
+      now: () => now,
+      onPaidCallReview: async review => { reviews.push(review); return { ok: true }; }
+    });
+    const controller = new AbortController();
+    const request = f.hub.requestPaidCallApproval({
+      requestId: 'paid-call-1', provider: 'openrouter', model: 'provider/model',
+      runId: 'run-paid-1', agentId: 'agent', maxChargeUsd: 0.25,
+      capRemainingUsd: 1, signal: controller.signal
+    });
+    await waitFor(() => f.sent.some(message => message.chatId === 'CMAILPOD' && message.text.includes('Paid provider call requires')));
+    const prompt = f.sent.find(message => message.chatId === 'CMAILPOD' && message.text.includes('Paid provider call requires'));
+    const token = prompt && /paid approve ([A-Za-z0-9_-]+)/.exec(prompt.text)[1];
+    assert.ok(token, 'paid-call prompt carries a one-use approval token');
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'other', text: 'paid approve ' + token, messageId: 'wrong-user' });
+    await f.hub.onInbound({ chatId: 'COTHER', chatType: 'group', userId: 'owner', text: 'paid approve ' + token, messageId: 'wrong-channel' });
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'paid approve ' + token, messageId: 'forwarded', forwarded: true });
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'paid approve ' + token, messageId: 'threaded', threadId: 'thread-1' });
+    assert.equal(reviews.length, 0, 'wrong identity, wrong channel, forwarded, and threaded commands cannot decide');
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'paid approve ' + token, messageId: 'q-approval' });
+    const approval = await request;
+    assert.equal(approval.decision, 'approve', 'Q approves the exact pending paid call');
+    assert.equal(approval.requestId, 'paid-call-1', 'approval is bound to the exact request id');
+    assert.equal(approval.isValid(), true, 'approved decision revalidates against the paired Q route');
+    await f.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'paid approve ' + token, messageId: 'replay' });
+    assert.equal(reviews.length, 1, 'a one-use paid-call token cannot be replayed');
+    assert.deepEqual(reviews[0], {
+      requestId: 'paid-call-1', decision: 'approve', provider: 'openrouter', model: 'provider/model',
+      maxChargeUsd: 0.25, runId: 'run-paid-1', agentId: 'agent', userId: 'owner',
+      channelId: 'CMAILPOD', messageId: 'q-approval'
+    }, 'the durable-review seam receives only the paired owner decision and bounded request metadata');
+    f.hub.close();
+
+    const expired = fixture({
+      budgetReviewChannelId: 'CMAILPOD', now: () => now,
+      onPaidCallReview: async review => { reviews.push(review); return { ok: true }; }
+    });
+    const expiredController = new AbortController();
+    const expiredRequest = expired.hub.requestPaidCallApproval({
+      requestId: 'paid-call-2', provider: 'openrouter', model: 'provider/model',
+      runId: 'run-paid-2', agentId: 'agent', maxChargeUsd: 0.25,
+      capRemainingUsd: 1, signal: expiredController.signal
+    });
+    await waitFor(() => expired.sent.some(message => message.text.includes('Paid provider call requires')));
+    const expiredPrompt = expired.sent.find(message => message.text.includes('Paid provider call requires'));
+    const expiredToken = /paid approve ([A-Za-z0-9_-]+)/.exec(expiredPrompt.text)[1];
+    now += 5 * 60 * 1000;
+    await expired.hub.onInbound({ chatId: 'CMAILPOD', chatType: 'group', userId: 'owner', text: 'paid approve ' + expiredToken, messageId: 'expired' });
+    const expiredApproval = await expiredRequest;
+    assert.equal(expiredApproval.decision, 'deny', 'expired approval resolves to denial');
+    assert.equal(expiredApproval.isValid(), false, 'expired approval cannot be revalidated');
+    assert.equal(reviews.length, 1, 'expired tokens never reach the decision callback');
+    expired.hub.close();
+
+    const cancelled = fixture({
+      budgetReviewChannelId: 'CMAILPOD',
+      onPaidCallReview: async review => { reviews.push(review); return { ok: true }; }
+    });
+    const cancelledController = new AbortController();
+    const cancelledRequest = cancelled.hub.requestPaidCallApproval({
+      requestId: 'paid-call-3', provider: 'openrouter', model: 'provider/model',
+      runId: 'run-paid-3', agentId: 'agent', maxChargeUsd: 0.25,
+      capRemainingUsd: 1, signal: cancelledController.signal
+    });
+    await waitFor(() => cancelled.sent.some(message => message.text.includes('Paid provider call requires')));
+    cancelledController.abort();
+    const cancelledApproval = await cancelledRequest;
+    assert.equal(cancelledApproval.decision, 'deny', 'cancellation denies a pending paid call');
+    assert.equal(cancelledApproval.isValid(), false, 'cancelled approval cannot be revalidated');
+    assert.equal(reviews.length, 1, 'cancellation never reaches the Q decision callback');
+    cancelled.hub.close();
   }
   console.log('PASS Slack consent: owner-only single-use decisions, failure, expiry and stop');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -186,6 +186,7 @@
      ONE request instead of one request plus the adapter's two quick re-sends. A request can only LOWER the
      adapter's budget, never raise it. */
   function preStreamRetries(req, dflt) {
+    if (req && req.financeQApproval) return 0;
     const d = Math.max(0, Math.floor(Number(dflt) || 0));
     const raw = req && req.preStreamRetries;
     if (raw == null || raw === '') return d;

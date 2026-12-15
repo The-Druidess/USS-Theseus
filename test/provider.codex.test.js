@@ -243,6 +243,19 @@ async function collect(provider, req) { const out = []; for await (const e of pr
   //    outranks the sidecar's local expiry check. With renewToken injected, a 401 triggers exactly ONE
   //    renew+retry carrying the fresh bearer; the renew receives the token that just 401'd (dedupe seam).
   {
+    let calls = 0, renews = 0;
+    const p = makeCodexProvider({
+      fetch: async () => { calls++; return new Response('{"error":{"message":"token expired"}}', { status: 401 }); },
+      token: 'STALE', renewToken: async () => { renews++; return 'FRESH'; }
+    });
+    let error;
+    try { await collect(p, { model: 'gpt-5.5', messages: [], financeQApproval: { valid: true } }); }
+    catch (cause) { error = cause; }
+    A.eq(calls, 1, 'an approved call does not resend after a token error');
+    A.eq(renews, 0, 'token renewal cannot cause another approved dispatch');
+    A.ok(error && error.status === 401, 'the original refusal remains visible');
+  }
+  {
     let calls = 0, renewedWith = null;
     const auths = [];
     const f = async (_url, init) => {

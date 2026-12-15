@@ -13,7 +13,7 @@ const StationTemplates = (() => {
     { id: 'research', group: 'work', purpose: 'research', purposeLabel: 'Research & brief', name: 'RESEARCH STATION', rooms: 3, pitch: 'one agent digs up sources and the next writes the brief', description: 'An analysis lab with a Research → Write line, and a reference archive. One agent digs up sources, the next writes the brief.', wings: [['researchLab','north'],['archive','east']] },
     { id: 'creative', group: 'work', purpose: 'write', purposeLabel: 'Write & edit', name: 'CREATIVE STUDIO', rooms: 3, pitch: 'a drafter writes it and a reviewer sends it back until it is right', description: 'A design studio and a Draft & Review room. A Drafter writes it, and a Reviewer sends it back until it meets your brief.', wings: [['creative','north'],['creativeReview','east']] },
     { id: 'operations', group: 'work', purpose: 'ops', purposeLabel: 'Run tasks & ops', name: 'OPERATIONS STATION', rooms: 5, pitch: 'each request goes to a code, research or general specialist', description: 'Dispatch, comms, archive and review rooms. Each incoming request is sorted to a code, research or general specialist.', wings: [['archive','west'],['comms','east'],['dispatch','north'],['review','south']] },
-    { id: 'cozy', group: 'work', purpose: 'general', purposeLabel: 'A bit of everything', name: 'COZY WORKSHOP', rooms: 3, pitch: 'one agent handles any job, with a $5-a-day spending cap', description: 'Warm wood floors, a furnished lounge, and a front desk where one agent handles any job within a $5-a-day cap.', wings: [['cozyWorkshop','north'],['cozyLounge','south']] },
+    { id: 'cozy', group: 'work', purpose: 'general', purposeLabel: 'A bit of everything', name: 'COZY WORKSHOP', rooms: 3, pitch: 'one agent handles requests and reports costs without a line-level spending cap', description: 'Warm wood floors, a furnished lounge, and one front desk where an assistant handles requests, reports estimated costs, and stages public drafts for Q approval.', wings: [['cozyWorkshop','north'],['cozyLounge','south']] },
     { id: 'default', group: 'look', name: 'DEFAULT', rooms: 1, description: 'One open room. All five essentials, your workstation, and space to grow.', wings: [] },
     { id: 'retreat', group: 'look', name: 'QUIET RETREAT', rooms: 2, description: 'Your home station with a quiet library and lounge to the south.', wings: [['reading','south']] }
   ];
@@ -21,8 +21,8 @@ const StationTemplates = (() => {
      by that name) and `briefs` fills each Bay's standing instructions by the Bay's shelf ROLE (one Bay per role). */
   const rooms = {
     cozyWorkshop: { name: 'WORKROOM', kind: 'factory', floorStyle: 'walnut', floorMat: 'plank', props: [['plant',1,1],['plant',16,1],['console',2,7],['industrial_drawerbank',12,7],['bookshelf',14,9]],
-      line: { bp: 'allowance_desk', x: 3, y: 1, label: 'COZY · FRONT DESK', briefs: {
-        GENERALIST: 'Do what the incoming request asks, then summarize what you did in plain words. If something you need is missing, say exactly what it is.'
+      line: { bp: 'front_desk', x: 3, y: 1, label: 'COZY · FRONT DESK', briefs: {
+        GENERALIST: 'Handle the incoming request and summarize the result plainly. When work may incur costs, report estimated costs and the applicable finance target or limit; a planning target alone does not stop otherwise authorized work. Do not commit spending beyond your assigned authority or any required approval. For public content, prepare a complete draft and state its exact destination and audience. Send the draft to Q and publish only after Q approves that exact draft and destination; publish it once through an available authorized route. If no authorized route is available, leave the draft staged for Q and say what is missing.'
       } } },
     cozyLounge: { name: 'LOUNGE', kind: 'quarters', floorStyle: 'walnut', floorMat: 'plank', props: [['tv',2,1],['rug',1,2],['couch',1,5],['industrial_roundtable',11,4],['dinerchair',10,4,3],['dinerchair',13,4,1],['coffee',14,4],['bookshelf',12,1],['plant',16,1],['bunk',13,7],['plant',1,8]] },
     reading: { name: 'LIBRARY', kind: 'quarters', floorStyle: 'walnut', floorMat: 'plank', props: [['couch',1,1],['bookshelf',13,1],['plant',16,8],['industrial_roundtable',2,4]] },
@@ -60,7 +60,7 @@ const StationTemplates = (() => {
      written steps. `about` is what the approval card says the kit is. The station builder places them; nothing else
      reads this list. */
   const KIT_ABOUT = {
-    cozyWorkshop: 'a warm workroom with a front desk line: one agent, a $5-a-day cap',
+    cozyWorkshop: 'a warm workroom with one front desk line; cost estimates are reported, not capped by this line',
     cozyLounge: 'a lounge: a TV, a couch, coffee, a table and a bunk',
     reading: 'a quiet library: a couch, a bookshelf and a reading table',
     creative: 'a design studio: a desk, an easel, drawers and a table',
@@ -120,10 +120,10 @@ const StationTemplates = (() => {
     }),
     cozy: Object.freeze({
       title: 'Cozy Workshop', label: 'COZY · FRONT DESK',
-      purpose: 'One agent handles whatever you send in, and this line can never spend more than $5 a day.',
-      flow: ['Your request', 'Assistant', 'Outbox'],
-      sample: 'SAMPLE JOB: Turn this to-do list into a simple plan for the week, most important first: renew the car insurance, plan a friend\'s birthday dinner, clean out the garage, answer three work emails.',
-      roles: { GENERALIST: { name: 'Assistant', description: 'Does any job you send, within the line\'s $5-a-day cap.' } }
+      purpose: 'One agent handles requests and reports costs. Public drafts go to Q and are published only after Q approves the exact draft and destination.',
+      flow: ['Your request', 'Assistant', 'Outbox draft'],
+      sample: 'SAMPLE JOB: Draft a short launch announcement for a fictional community garden. Include the proposed audience and destination, and leave it unpublished for Q to review.',
+      roles: { GENERALIST: { name: 'Assistant', description: 'Handles requests, reports estimated costs, and stages public drafts for Q approval.' } }
     })
   };
   /* example(doc, model, pipeline, workflowLine) -> the setup guide's reading of the CURRENT floor, or null when this

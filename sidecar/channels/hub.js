@@ -51,6 +51,8 @@
     const what = scope === 'run' ? 'hit the ' + cap + 'per-run spend cap'
       : scope === 'agent' ? 'this agent hit its ' + cap + 'lifetime spend cap'
       : scope === 'day' ? 'hit the ' + cap + 'daily spend cap'
+      : scope === 'week' ? 'hit the ' + cap + 'weekly spend cap'
+      : scope === 'month' ? 'hit the ' + cap + 'monthly spend cap'
       : scope === 'global' ? 'hit the ' + cap + 'all-time spend cap'
       : 'hit a spend cap';
     // a StarNet run whose ceiling admission clamped to the balance (agent.run.end budgetCapIsBalance) spent the wallet:
@@ -291,6 +293,7 @@
     const fixedAgentId = (channel === 'slack' && AID_RE.test(String(o.fixedAgentId || '')))
       ? String(o.fixedAgentId) : '';
     const runOnce = o.runOnce;
+    const isShipHalted = typeof o.isShipHalted === 'function' ? o.isShipHalted : () => false;
     const store = o.store;
     const send = o.send;
     const secrets = typeof o.secrets === 'function' ? o.secrets : () => ({});
@@ -404,6 +407,11 @@
     const ownerSurface = o.ownerSurface === true;
     const isOwnerFor = ownerSurface ? (() => true)
       : (typeof o.isOwner === 'function' ? o.isOwner : ownerTrustedFor);
+    const budgetReviewChannelId = channel === 'slack' && /^[A-Z0-9]{2,21}$/.test(String(o.budgetReviewChannelId || ''))
+      ? String(o.budgetReviewChannelId) : '';
+    const onBudgetReview = typeof o.onBudgetReview === 'function' ? o.onBudgetReview : null;
+    const onPaidCallReview = typeof o.onPaidCallReview === 'function' ? o.onPaidCallReview : null;
+    const budgetReviewReady = typeof o.budgetReviewReady === 'function' ? o.budgetReviewReady : () => false;
     // untrustedSenders:false — this hub has no chat senders at all (the owner-configured line triggers): its runs
     // are not tagged as sender-originated, so their Full Power posture is unchanged, while its commands still need
     // an owner it can never name (a webhook body that starts with /stop is refused, not obeyed).
@@ -944,6 +952,8 @@
     let slackSendsInProgress = 0;
     const locallyPausedOutbox = new Set();
     const slackOwnerChats = new Map();
+    const pendingBudgetReviews = new Map();
+    const pendingPaidCalls = new Map();
     const slackUnverifiedOutbox = new Set();
     function slackOwnerChatVerified(chatId) {
       const msg = slackOwnerChats.get(String(chatId));
@@ -985,6 +995,201 @@
           }
         }
       };
+    }
+    async function requestBudgetReview(request) {
+      let ready = false;
+      try { ready = budgetReviewReady() === true; }
+      catch (error) {
+        failNote('channels.slack.budget-review.ready', error);
+        return { ok: false, error: 'Q budget review identity could not be verified; no decision was recorded.' };
+      }
+      if (closed || channel !== 'slack' || !budgetReviewChannelId || !onBudgetReview || !now || !ready) {
+        return { ok: false, error: 'Q budget review is unavailable; no decision was recorded.' };
+      }
+      if (!request || !/^[A-Za-z0-9_-]{1,80}$/.test(String(request.id || ''))
+          || typeof request.amountUsd !== 'number' || !Number.isFinite(request.amountUsd)
+          || typeof request.scope !== 'string' || typeof request.task !== 'string' || typeof request.reason !== 'string'
+          || !['approve', 'deny'].includes(request.requestedDecision)) {
+        return { ok: false, error: 'Invalid budget review request; no decision was recorded.' };
+      }
+      let at;
+      try { at = now(); }
+      catch (error) {
+        failNote('channels.slack.budget-review.clock', error);
+        return { ok: false, error: 'Q budget review clock is unavailable; no decision was recorded.' };
+      }
+      if (!Number.isSafeInteger(at) || at <= 0) return { ok: false, error: 'Q budget review clock is unavailable; no decision was recorded.' };
+      for (const [token, entry] of pendingBudgetReviews) {
+        if (entry.expiresAt <= at) pendingBudgetReviews.delete(token);
+        else if (entry.requestId === request.id) return { ok: false, error: 'A Slack review for this budget request is already active.' };
+      }
+      if (pendingBudgetReviews.size >= 100) return { ok: false, error: 'Too many active Slack budget reviews; no decision was recorded.' };
+      let token;
+      try { token = String(newId()); }
+      catch (error) {
+        failNote('channels.slack.budget-review.token', error);
+        return { ok: false, error: 'Could not create a Slack review token; no decision was recorded.' };
+      }
+      if (!/^[A-Za-z0-9_-]{20,80}$/.test(token) || pendingBudgetReviews.has(token)) {
+        return { ok: false, error: 'Could not create a unique Slack review token; no decision was recorded.' };
+      }
+      const entry = { requestId: request.id, expiresAt: at + 5 * 60 * 1000, processing: false };
+      pendingBudgetReviews.set(token, entry);
+      let message;
+      try {
+        const safe = value => String(redact(String(value))).replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]))
+          .replace(/[\r\n]+/g, ' ').slice(0, 1000);
+        message = [
+          'Budget proposal requires Q’s decision. No change has been applied.',
+          'Request: ' + safe(request.id),
+          'Scope: ' + safe(request.scope) + ' | proposed cap: $' + request.amountUsd.toFixed(2),
+          'Submitted task (untrusted text): ' + safe(request.task),
+          'Submitted reason (untrusted text): ' + safe(request.reason),
+          'Dashboard requested: ' + request.requestedDecision + '; Q must choose the final decision.',
+          'Only the verified paired Q Slack account may decide in this channel.',
+          'Reply within 5 minutes: `budget approve ' + token + '` or `budget deny ' + token + '`.'
+        ].join('\n');
+      } catch (error) {
+        pendingBudgetReviews.delete(token);
+        failNote('channels.slack.budget-review.redact', error);
+        return { ok: false, error: 'Budget review content could not be sanitized; no Slack message was sent.' };
+      }
+      let delivered;
+      try { delivered = await deliverSlack(budgetReviewChannelId, message, '', 'approval'); }
+      catch (error) {
+        pendingBudgetReviews.delete(token);
+        return { ok: false, error: 'Slack budget review could not be delivered: ' + error.message };
+      }
+      if (!delivered || !delivered.ok || delivered.deliveryUnknown) {
+        pendingBudgetReviews.delete(token);
+        return { ok: false, error: (delivered && delivered.error) || 'Slack budget review delivery was not confirmed.' };
+      }
+      return { ok: true, expiresAt: entry.expiresAt };
+    }
+    function settlePaidCall(token, entry, decision) {
+      if (pendingPaidCalls.get(token) !== entry) return false;
+      pendingPaidCalls.delete(token);
+      entry.decision = decision;
+      if (entry.timer) { try { clearTimer(entry.timer); } catch (error) { failNote('channels.slack.paid-call.timer', error); } }
+      if (entry.signal && entry.abortHandler) entry.signal.removeEventListener('abort', entry.abortHandler);
+      entry.resolve({
+        decision, requestId: entry.request.requestId, provider: entry.request.provider,
+        model: entry.request.model, maxChargeUsd: entry.request.maxChargeUsd,
+        isValid() {
+          let ready = false;
+          try { ready = budgetReviewReady() === true; }
+          catch (error) { failNote('channels.slack.paid-call.revalidate', error); }
+          return decision === 'approve' && entry.decision === 'approve' && !closed
+            && entry.delivered === true && !entry.signal.aborted && ready;
+        }
+      });
+      return true;
+    }
+    async function requestPaidCallApproval(request) {
+      let ready = false;
+      try { ready = budgetReviewReady() === true; }
+      catch (error) {
+        failNote('channels.slack.paid-call.ready', error);
+        return { decision: 'deny', error: 'Q paid-call approval identity could not be verified.' };
+      }
+      if (closed || channel !== 'slack' || !budgetReviewChannelId || !onPaidCallReview || !now || !ready
+          || !request || !request.signal || typeof request.signal.addEventListener !== 'function'
+          || request.signal.aborted) {
+        return { decision: 'deny', error: 'Q paid-call approval is unavailable.' };
+      }
+      if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(request.requestId || ''))
+          || !AID_RE.test(String(request.agentId || ''))
+          || !/^[A-Za-z0-9._-]{1,80}$/.test(String(request.runId || ''))
+          || !/^[A-Za-z0-9._-]{1,80}$/.test(String(request.provider || ''))
+          || !/^[A-Za-z0-9._:/-]{1,160}$/.test(String(request.model || ''))
+          || typeof request.maxChargeUsd !== 'number' || !Number.isFinite(request.maxChargeUsd) || request.maxChargeUsd <= 0
+          || typeof request.capRemainingUsd !== 'number' || !Number.isFinite(request.capRemainingUsd)
+          || request.maxChargeUsd > request.capRemainingUsd) {
+        return { decision: 'deny', error: 'Paid-call approval request is invalid or exceeds remaining approved caps.' };
+      }
+      let at;
+      try { at = now(); }
+      catch (error) {
+        failNote('channels.slack.paid-call.clock', error);
+        return { decision: 'deny', error: 'Q paid-call approval clock is unavailable.' };
+      }
+      if (!Number.isSafeInteger(at) || at <= 0) return { decision: 'deny', error: 'Q paid-call approval clock is unavailable.' };
+      for (const [token, entry] of pendingPaidCalls) {
+        if (entry.expiresAt <= at) settlePaidCall(token, entry, 'deny');
+      }
+      if (pendingPaidCalls.size >= 100) return { decision: 'deny', error: 'Too many active paid-call approvals.' };
+      let token;
+      try { token = String(newId()); }
+      catch (error) {
+        failNote('channels.slack.paid-call.token', error);
+        return { decision: 'deny', error: 'Could not create a paid-call approval token.' };
+      }
+      if (!/^[A-Za-z0-9_-]{20,80}$/.test(token) || pendingPaidCalls.has(token)) {
+        return { decision: 'deny', error: 'Could not create a unique paid-call approval token.' };
+      }
+      let resolveDecision;
+      const decisionPromise = new Promise(resolve => { resolveDecision = resolve; });
+      const entry = {
+        request: Object.assign({}, request),
+        expiresAt: at + 5 * 60 * 1000,
+        processing: false,
+        delivered: false,
+        decision: null,
+        resolve: resolveDecision,
+        signal: request.signal,
+        abortHandler: null,
+        timer: null
+      };
+      pendingPaidCalls.set(token, entry);
+      const deny = () => settlePaidCall(token, entry, 'deny');
+      entry.abortHandler = deny;
+      request.signal.addEventListener('abort', deny, { once: true });
+      if (request.signal.aborted) {
+        deny();
+        return decisionPromise;
+      }
+      entry.timer = setTimer(deny, 5 * 60 * 1000);
+      if (entry.timer && typeof entry.timer.unref === 'function') entry.timer.unref();
+      let safe;
+      try {
+        safe = value => String(redact(String(value)))
+          .replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]))
+          .replace(/[\r\n]+/g, ' ').slice(0, 1000);
+      } catch (error) {
+        failNote('channels.slack.paid-call.redact', error);
+        settlePaidCall(token, entry, 'deny');
+        return decisionPromise;
+      }
+      let message;
+      try {
+        message = [
+          'Paid provider call requires Q approval. No provider request has been sent.',
+          'Request: ' + safe(request.requestId),
+          'Agent/run: ' + safe(request.agentId) + ' / ' + safe(request.runId),
+          'Provider/model: ' + safe(request.provider) + ' / ' + safe(request.model),
+          'Guaranteed maximum charge: $' + request.maxChargeUsd.toFixed(4)
+            + ' | remaining approved cap: $' + request.capRemainingUsd.toFixed(4),
+          'Only Q’s paired Slack identity in this channel may decide.',
+          'Reply within 5 minutes: `paid approve ' + token + '` or `paid deny ' + token + '`.'
+        ].join('\n');
+      } catch (error) {
+        failNote('channels.slack.paid-call.redact', error);
+        settlePaidCall(token, entry, 'deny');
+        return decisionPromise;
+      }
+      let delivered;
+      try { delivered = await deliverSlack(budgetReviewChannelId, message, '', 'approval'); }
+      catch (error) {
+        failNote('channels.slack.paid-call.delivery', error);
+        settlePaidCall(token, entry, 'deny');
+        return decisionPromise;
+      }
+      if (!delivered || !delivered.ok || delivered.deliveryUnknown) {
+        settlePaidCall(token, entry, 'deny');
+        return decisionPromise;
+      }
+      entry.delivered = true;
+      return decisionPromise;
     }
     function retryableOutbox(items) {
       return items.filter(it => !it.paused && !locallyPausedOutbox.has(it.id));
@@ -1257,6 +1462,8 @@
 
     function close() {
       closed = true;
+      pendingBudgetReviews.clear();
+      for (const [token, entry] of pendingPaidCalls) settlePaidCall(token, entry, 'deny');
       for (const entry of slackConsentPrompts.values()) {
         try { settleSlackConsent(entry, 'deny'); } catch (e) { failNote('channels.slack.consent.close', e); }
       }
@@ -1851,6 +2058,93 @@
       // a group's context carries other members' words, so only a DM run is purely the owner's).
       let senderIsOwner = false;
       try { senderIsOwner = isOwnerFor(msg) === true; } catch (_) { senderIsOwner = false; }
+      if (channel === 'slack' && budgetReviewChannelId && chatId === budgetReviewChannelId
+          && String(msg.chatType || '') === 'group') {
+        const paidCommand = !msg.threadId && !carriesThirdPartyText(msg)
+          && /^paid\s+(approve|deny)\s+([A-Za-z0-9_-]{20,80})\s*$/i.exec(String(msg.text || '').trim());
+        if (paidCommand && senderIsOwner && msg.userId && onPaidCallReview && now) {
+          const decision = paidCommand[1].toLowerCase();
+          const token = paidCommand[2];
+          const entry = pendingPaidCalls.get(token);
+          let at;
+          try { at = now(); }
+          catch (error) {
+            failNote('channels.slack.paid-call.clock', error);
+            return;
+          }
+          if (entry && entry.delivered && Number.isSafeInteger(at) && entry.expiresAt > at && !entry.processing) {
+            entry.processing = true;
+            try {
+              const review = await onPaidCallReview({
+                requestId: entry.request.requestId, decision,
+                provider: entry.request.provider, model: entry.request.model,
+                maxChargeUsd: entry.request.maxChargeUsd, runId: entry.request.runId,
+                agentId: entry.request.agentId, userId: String(msg.userId),
+                channelId: chatId, messageId: String(msg.messageId || '')
+              });
+              if (review && review.ok === true) {
+                settlePaidCall(token, entry, decision);
+                try {
+                  await deliverSlack(budgetReviewChannelId,
+                    'Q recorded ' + decision + ' for paid call ' + entry.request.requestId + '.', '', 'approval');
+                } catch (error) { failNote('channels.slack.paid-call.ack', error); }
+              } else {
+                if (review && review.terminal === true) settlePaidCall(token, entry, 'deny');
+                else entry.processing = false;
+                if (review && review.error) {
+                  try { await deliverSlack(budgetReviewChannelId, review.error, '', 'approval'); }
+                  catch (error) { failNote('channels.slack.paid-call.error', error); }
+                }
+              }
+            } catch (error) {
+              entry.processing = false;
+              failNote('channels.slack.paid-call.commit', error);
+            }
+          } else if (entry && (!Number.isSafeInteger(at) || entry.expiresAt <= at)) {
+            settlePaidCall(token, entry, 'deny');
+          }
+          return;
+        }
+        const command = !msg.threadId && !carriesThirdPartyText(msg)
+          && /^budget\s+(approve|deny)\s+([A-Za-z0-9_-]{20,80})\s*$/i.exec(String(msg.text || '').trim());
+        if (command && senderIsOwner && msg.userId && onBudgetReview && now) {
+          const decision = command[1].toLowerCase();
+          const token = command[2];
+          const entry = pendingBudgetReviews.get(token);
+          let at;
+          try { at = now(); }
+          catch (error) { failNote('channels.slack.budget-review.clock', error); return; }
+          if (entry && Number.isSafeInteger(at) && entry.expiresAt > at && !entry.processing) {
+            entry.processing = true;
+            try {
+              const result = await onBudgetReview({
+                requestId: entry.requestId, decision, userId: String(msg.userId),
+                channelId: chatId, messageId: String(msg.messageId || '')
+              });
+              if (result && result.ok === true) {
+                pendingBudgetReviews.delete(token);
+                try {
+                  await deliverSlack(budgetReviewChannelId,
+                    'Q recorded ' + decision + ' for budget request ' + entry.requestId + '.', '', 'approval');
+                } catch (error) { failNote('channels.slack.budget-review.ack', error); }
+              } else {
+                if (result && result.terminal === true) pendingBudgetReviews.delete(token);
+                else entry.processing = false;
+                if (result && result.error) {
+                  try { await deliverSlack(budgetReviewChannelId, result.error, '', 'approval'); }
+                  catch (error) { failNote('channels.slack.budget-review.error', error); }
+                }
+              }
+            } catch (error) {
+              entry.processing = false;
+              failNote('channels.slack.budget-review.commit', error);
+            }
+          } else if (entry) {
+            pendingBudgetReviews.delete(token);
+          }
+        }
+        return;
+      }
       const channelSenderOwner = ownerSurface || ownerTrusted || (senderIsOwner && String(msg.chatType || '') === 'dm');
       if (channel === 'slack' && (!senderIsOwner || String(msg.chatType || '') !== 'dm')) {
         failNote('channels.slack.owner', new Error('Slack message refused outside the verified owner DM.'));
@@ -1923,6 +2217,11 @@
           return;
         }
         await handleCommand(chatId, parsed, boundAgentId, sec, boundRec, msg.chatType, ownerTrusted, senderIsOwner);
+        return;
+      }
+
+      if (isShipHalted()) {
+        await deliver(chatId, 'The station is stopped. An explicit station resume is required before starting new work.', '', 'halted');
         return;
       }
 
@@ -2571,7 +2870,8 @@
     }
 
     return {
-      onInbound, onCallback, onStatus, onMembership, close, sendDirect, requestCommanderApproval,
+      onInbound, onCallback, onStatus, onMembership, close, sendDirect, requestCommanderApproval, requestBudgetReview,
+      requestPaidCallApproval,
       quiescent: () => closed && !flushing && slackSendsInProgress === 0 && activeInbox.size === 0,
       _internals: { agentIdFor, chunkText, endNote, deliver, inflight, handleCommand, currentBoundAgent, isSupersedeRaceRefusal, flushOutbox, scheduleOutboxRetry, recoverInbox, activeInbox, inboxId, OUTBOX_ESCALATE_TRIES, TASK_SUFFIX, DEFAULT_PERSONA, keyboardFor, btnLabel, sendConsentPrompt, buttonsOk, replyPreamble, MAX_REPLY_MEDIA, noteRoute, routeOpts, routes, MAX_ROUTES, editIsCurrent, startAck, ACK_EMOJI, observeTurn, startStream, streamOk, notModified }
     };

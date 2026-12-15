@@ -70,6 +70,11 @@ for (const [name, good, badp] of cases) {
   A.ok(!events.validate(name, badp).ok, 'invalid ' + name + ' rejected');
 }
 A.ok(!events.validate('agent.run.start', { agentId: 'a' }).ok, 'missing required fields rejected');
+for (const scope of ['week', 'month']) {
+  A.ok(events.validate('agent.run.end', { agentId: 'a', runId: 'r', reason: 'budget', turns: 0, usd: 0, budgetScope: scope, budgetCapUsd: 5 }).ok,
+    scope + ' budget stop validates');
+}
+A.ok(events.validate('budget.threshold', { scope: 'agent', usd: 4, cap: 5, agentId: 'a' }).ok, 'per-agent warning validates');
 // The full trigger vocabulary the sidecar actually emits must VALIDATE: 'loop' (loopjob-driver) and
 // 'nightshift' were real emitted triggers outside the enum, so every validating emitter silently dropped
 // those runs' start events — the floor saw a loop run's middle and end but never its beginning.

@@ -27,6 +27,8 @@ for (const [scope, cap, want] of [
   ['run', 5, /^hit the \$5 per-run spend cap — raise it in /],
   ['agent', 12.5, /^this agent hit its \$12\.50 lifetime spend cap — raise or remove it in /],
   ['day', 25, /^hit the \$25 daily spend cap — raise or remove it in /],
+  ['week', 500, /^hit the \$500 weekly spend cap — raise or remove it in /],
+  ['month', 1000, /^hit the \$1000 monthly spend cap — raise or remove it in /],
   ['global', 100, /^hit the \$100 all-time spend cap — raise or remove it in /],
   [null, null, /^hit a spend cap — raise or remove it in /]
 ]) {
@@ -34,6 +36,28 @@ for (const [scope, cap, want] of [
   A.ok(want.test(line), scope + ' stop names its cap: ' + line);
   A.ok(line.endsWith(DOOR), scope + ' stop names SETTINGS › SPENDING LIMITS: ' + line);
   A.ok(!/MISSION CONTROL|→ BUDGET/.test(line), scope + ' stop never names MISSION CONTROL → BUDGET');
+}
+// Exercise the actual floor listener without starting the browser.
+{
+  const world = read('frontend/app/world.js');
+  const start = world.indexOf("U.bus.on('budget.threshold', p => {");
+  const end = world.indexOf('\n    });', start);
+  A.ok(start >= 0 && end > start, 'budget threshold listener exists');
+  const source = world.slice(start, end + '\n    });'.length);
+  let handler;
+  const notes = [];
+  new Function('U', 'hudNote', source)({
+    bus: { on: (name, fn) => { handler = fn; } },
+    usd: n => '$' + n
+  }, (text, level, options) => notes.push({ text, options }));
+  handler({ scope: 'agent', agentId: 'a', usd: 4, cap: 5 });
+  handler({ scope: 'agent', agentId: 'b', usd: 4, cap: 5 });
+  handler({ scope: 'week', usd: 400, cap: 500 });
+  handler({ scope: 'month', usd: 1000, cap: 1000 });
+  A.ok(notes[0].text.includes('agent a') && notes[0].options.key !== notes[1].options.key,
+    'agent warnings name the agent and do not overwrite another agent');
+  A.ok(notes[2].text.includes('this week') && notes[3].text.includes('this month'),
+    'calendar warnings name the correct period');
 }
 // the stop's door chip is labelled with the section it opens
 {
@@ -125,6 +149,10 @@ for (const [scope, cap, want] of [
   A.ok(/hit the \$5 per-run spend cap — raise it in the app under SETTINGS › SPENDING LIMITS\.\)$/.test(run), 'a channel per-run stop says raise it, under SPENDING LIMITS: ' + run);
   const day = endNote('budget', { budgetScope: 'day', budgetCapUsd: 25 });
   A.ok(/hit the \$25 daily spend cap — raise or remove it in the app under SETTINGS › SPENDING LIMITS\.\)$/.test(day), 'a channel day stop names SPENDING LIMITS: ' + day);
+  for (const [scope, label] of [['week', 'weekly'], ['month', 'monthly']]) {
+    const note = endNote('budget', { budgetScope: scope, budgetCapUsd: 50 });
+    A.ok(note.includes('hit the $50 ' + label + ' spend cap'), 'a channel ' + scope + ' stop names its cap: ' + note);
+  }
   A.ok(!/MISSION CONTROL/.test(run + day + endNote('budget', {})), 'no channel stop names MISSION CONTROL');
 }
 // ---- ACP editors ----

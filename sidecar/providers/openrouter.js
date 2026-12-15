@@ -243,7 +243,7 @@
            four prompt re-sends). Reverses docs/harness-runtime-spec.md's MVP position, dated 2026-08-17. */
       }
       let res;
-      try { res = await requestWithRetry(body, req.signal, provider.runtime.preStreamRetries(req, RETRY_DELAYS.length)); }   // retries transient 429/5xx + network errors BEFORE any token streams
+      try { res = await requestWithRetry(body, req.signal, provider.runtime.preStreamRetries(req, RETRY_DELAYS.length), !!req.financeQApproval); }   // retries transient 429/5xx + network errors BEFORE any token streams
       catch (e) { if (isAbort(e, req.signal)) return; throw e; }  // cancel during the POST/backoff -> end cleanly so the loop reports 'cancelled', not 'error'
       // idle watchdog: no bytes for SKYNET_PROVIDER_IDLE_MS -> cancel the reader + throw a `timeout` error (a hung
       // stream must not pin a paid run forever). A user-cancel via req.signal still surfaces as an AbortError below.
@@ -372,7 +372,7 @@
 
     // POST the chat request, retrying transient failures (429/5xx + network resets) BEFORE the stream
     // starts — safe because no tokens have been emitted yet. Aborts propagate at once. Returns an ok Response.
-    async function requestWithRetry(body, signal, maxRetries) {
+    async function requestWithRetry(body, signal, maxRetries, singleAttempt) {
       // maxRetries: the loop may LOWER this ladder (req.preStreamRetries = 0 once it owns the pacing — provider.js).
       // `waited` is the backoff actually spent; the exhaustion marker reports it so the loop counts it, not repeats it.
       const retries = (maxRetries == null) ? RETRY_DELAYS.length : maxRetries;
@@ -411,7 +411,7 @@
         // real users (WAKE preflight + every channel run dead on a funded-but-small balance). The refusal
         // names the affordable ceiling, so retry ONCE with max_tokens clamped to 90% of it (floor 1024 —
         // below that the account is genuinely broke and the honest 402 stands, credits URL included).
-        if (res.status === 402 && !lowCreditHealed) {
+        if (!singleAttempt && res.status === 402 && !lowCreditHealed) {
           const m = /can only afford (\d+)/i.exec(detail);
           const afford = m ? Math.floor(Number(m[1]) * 0.9) : 0;
           const cur = Number(body.max_tokens || 0);

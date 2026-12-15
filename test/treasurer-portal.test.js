@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const portal = require('../frontend/app/windows/treasurer.js');
 
 const status = {
-  caps: { perRun: 0, perAgent: 0, perDay: 25, global: 0 },
+  caps: { perRun: 1, perAgent: 0, perDay: 50, perWeek: 500, perMonth: 1000, global: 0 },
   accounting: { complete: true, durable: true },
   spentToday: 4, lifetime: 10, live: 2, unsettled: [],
 };
@@ -21,21 +21,30 @@ const strictFinance = {
 };
 const active = portal.summary({ ...status, strictFinance });
 assert.match(active, /STRICT FINANCE ACTIVE - LOCAL ONLY/);
-assert.match(active, /Paid\/unknown-cost operations: BLOCKED before dispatch/);
+assert.match(active, /Paid\/unknown-cost provider calls: BLOCKED before dispatch/);
+assert.match(active, /Slack exception: UNKNOWN - status not reported/);
+assert.match(portal.summary({ ...status, strictFinance: { ...strictFinance, slackException: true } }),
+  /Slack exception: AUTHORIZED; its charges are unverified and outside strict reservations/);
+assert.match(portal.summary({ ...status, strictFinance: { ...strictFinance, slackException: false } }),
+  /Slack exception: NOT AUTHORIZED/);
+assert.match(portal.summary({ ...status, strictFinance: { ...strictFinance, slackExceptionError: 'unavailable' } }),
+  /Slack exception: UNKNOWN - unavailable/);
 assert.match(active, /MONTH 2026-10: recorded \$0.00 \/ cap \$1000.00 \/ remaining \$1000.00/);
 assert.match(active, /No paid reservation path/);
 assert.match(portal.summary({ ...status, strictFinance: { ...strictFinance, accountingKnown: false, periods: null } }), /Calendar accounting: UNKNOWN/);
 assert.throws(() => portal.summary({ ...status, strictFinance: { ...strictFinance, periods: {} } }), /cannot be verified/);
-assert.match(text, /trailing 24 hours: \$4.00/);
+assert.match(text, /calendar day: \$4.00/);
 assert.match(text, /lifetime spend: \$10.00/);
 assert.match(text, /not a reservation\): \$2.00/);
-assert.match(text, /Per run: UNLIMITED/);
-assert.match(text, /Trailing 24 hours: \$25.00/);
+assert.match(text, /Per run: \$1.00/);
+assert.match(text, /Calendar day: \$50.00/);
+assert.match(text, /Calendar week: \$500.00/);
+assert.match(text, /Calendar month: \$1000.00/);
 assert.match(text, /compliance: UNKNOWN/);
-assert.match(portal.summary({ ...status, spentToday: 0 }), /trailing 24 hours: \$0.00/);
+assert.match(portal.summary({ ...status, spentToday: 0 }), /calendar day: \$0.00/);
 for (const accounting of [{ complete: false, durable: true }, { complete: true, durable: false }]) {
   const unknown = portal.summary({ ...status, accounting, spentToday: null, lifetime: null, live: null, unsettled: [{}] });
-  assert.match(unknown, /trailing 24 hours: UNKNOWN/);
+  assert.match(unknown, /calendar day: UNKNOWN/);
   assert.match(unknown, /receipts: 1/);
   assert.match(unknown, /cannot certify compliance/);
   assert.doesNotMatch(unknown, /spend: \$0.00/);
@@ -188,7 +197,7 @@ async function main() {
   assert.equal(elements.policy.textContent, 'STRICT FINANCE ACTIVE - LOCAL ONLY');
   assert.match(body.innerHTML, /America\/Phoenix/);
   assert.match(body.innerHTML, /Treasurer AI adviser has a separate dossier and COMMS/);
-  assert.match(elements.summary.textContent, /Trailing 24 hours: \$25.00/);
+  assert.match(elements.summary.textContent, /Calendar day: \$50.00/);
   assert.deepEqual(requests.filter(url => url !== '/api/finance/strict'), ['/api/budget/status', '/api/budget/status'], 'opening and refreshing controls only read budget status');
   elements.controls.onclick();
   assert.deepEqual(opened.pop(), ['settings', 'budget'], 'controls reuse the real existing editor');

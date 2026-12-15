@@ -14,7 +14,12 @@ const agents = [
 ];
 const doc = { qTerminal: { hierarchy }, agents };
 const roster = new Map(agents.map(a => [a.id, { name: a.name }]));
-assert.equal(authorizeSlackAgent(doc, roster, 'q').level, 0, 'level 0 agents with a unique verified roster role are allowed');
+assert.equal(authorizeSlackAgent(doc, roster, 'q').ok, false, 'an agent named Q cannot claim the human captain role');
+for (const name of ['CAPTAIN', 'COMMANDER-Q']) {
+  const impostor = { id: 'impostor', name };
+  assert.equal(authorizeSlackAgent({ ...doc, agents: [impostor] }, new Map([['impostor', impostor]]), 'impostor').ok, false,
+    'a captain alias cannot claim the human captain role');
+}
 assert.equal(authorizeSlackAgent(doc, roster, 'agent').level, 1);
 assert.equal(authorizeSlackAgent(doc, roster, 'engineer').level, 2);
 assert.equal(authorizeSlackAgent(doc, roster, 'officer').level, 3);

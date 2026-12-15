@@ -299,6 +299,12 @@ const mk = (over) => { const d = deps(over); return { S: makeSlashActions(d), ca
   }
 
   {
+    const stopped = await mk({ workshop: { shiftNow: async () => ({ fired: false, reason: 'station-halted' }) } })
+      .S.run('away', 'now');
+    A.ok(/station is stopped.*resume/i.test(stopped.text), 'a halted workshop shift explains how to resume');
+  }
+
+  {
     const { S } = mk({ workshop: { shiftNow: async () => ({ ok: true, fired: false, reason: 'empty-backlog' }) } });
     const r = await S.run('away', 'now');
     A.ok(/No away shift ran/.test(r.text), 'a shift that did not fire never claims it did');

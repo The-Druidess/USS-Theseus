@@ -182,8 +182,10 @@
       run: async (args, ctx) => {
         args = args || {};
         if (!String(args.task || '').trim()) return refuse('name which task to change');
-        const protectedRemoval = ctx && ctx.slackApproved === true && args.action === 'remove';
-        if (protectedRemoval && typeof ctx.claimSlackApproval !== 'function') return refuse('approval cannot be checked at the station execution boundary');
+        const protectedRemoval = args.action === 'remove';
+        if (protectedRemoval && (!ctx || ctx.slackApproved !== true || typeof ctx.claimSlackApproval !== 'function')) {
+          return refuse('Q approval cannot be checked at the station execution boundary');
+        }
         const request = protectedRemoval ? Object.assign({}, args, { exactTaskId: true }) : args;
         const out = await ask(protectedRemoval ? 'station.remove_approved_task' : 'station.manage_task', request,
           protectedRemoval ? { claim: ctx.claimSlackApproval, signal: ctx.signal } : undefined);

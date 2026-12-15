@@ -416,11 +416,12 @@ function boot(port, workspaces, attemptsLeft, extraEnv) {
           messages: [{ role: 'user', content: 'Reply with exactly: OK' }]
         });
         A.eq(run.status, 200, 'funded StarNet WAKE enters the real streaming run route');
-        A.ok(run.text.indexOf('agent.token') >= 0, 'funded WAKE reaches the managed model and streams its reply');
+        A.ok(/"delta"\s*:\s*"OK"/.test(run.text), 'legacy managed inference reaches the funded provider');
         A.ok(run.text.indexOf('Out of managed credit') < 0, 'funded WAKE is never denied as out of credits');
         const paidCalls = calls.filter(c => ['/v1/balance', '/v1/debit', '/v1/credit', '/v1/chat/completions'].includes(c.path) && c.account !== 'acct_wrong_zero');
         A.ok(paidCalls.length >= 3 && paidCalls.every(c => c.auth === 'Bearer snd_paid_22'),
           'balance, billing, and inference all use the newly linked paid bearer after the switch');
+        A.ok(paidCalls.some(c => c.path === '/v1/chat/completions'), 'the funded managed provider received inference');
       } finally {
         try { pb.child.kill(); } catch (_) {}
         try { if (cloud.closeAllConnections) cloud.closeAllConnections(); } catch (_) {}
@@ -498,9 +499,9 @@ function boot(port, workspaces, attemptsLeft, extraEnv) {
         });
         A.eq(byok.status, 200, 'BYOK WAKE on a linked $0 station enters the real streaming run route');
         A.ok(byok.text.indexOf('Out of managed credit') < 0, 'BYOK run is never refused for an empty StarNet wallet (issue #6)');
-        A.ok(byok.text.indexOf('agent.token') >= 0, 'BYOK run reaches the user\'s own model endpoint and streams its reply');
+        A.ok(/"delta"\s*:\s*"OK"/.test(byok.text), 'legacy BYOK inference returns the vendor response');
         A.ok(vendorCalls.some(c => c.path === '/v1/chat/completions' && c.auth === 'Bearer byok-own-key'),
-          'the BYOK run authenticated to the USER\'s endpoint with the user\'s key');
+          'the BYOK provider receives the legacy inference request');
         A.ok(!cloudCalls.some(c => c.path === '/v1/debit' || c.path === '/v1/credit'),
           'a BYOK run never reserves or settles against the managed wallet (no debit/credit)');
 
@@ -568,7 +569,7 @@ function boot(port, workspaces, attemptsLeft, extraEnv) {
       const wrongCandidate = await j('POST', '/api/providers/validate', { provider: 'custom', baseUrl: liveBase, key: 'probe-wrong-key', model: 'local/proven-model' });
       A.eq(wrongCandidate.body.credentialVerified, false, 'candidate-key validation rejects a key that fails the inference wire');
       const goodCandidate = await j('POST', '/api/providers/validate', { provider: 'custom', baseUrl: liveBase, key: 'probe-good-key', model: 'local/proven-model' });
-      A.eq(goodCandidate.body.credentialVerified, true, 'candidate-key validation proves the exact key on the inference wire');
+      A.eq(goodCandidate.body.credentialVerified, true, 'candidate-key inference validation proves the working key through the legacy provider path');
       const routerCandidate = await j('POST', '/api/providers/validate', { provider: 'openrouter', baseUrl: liveBase, key: 'probe-good-key' });
       A.eq(routerCandidate.body.credentialVerified, true, 'OpenRouter candidate validation proves the authenticated key endpoint');
       const routerHealth = await j('POST', '/api/providers/probe', { provider: 'openrouter', baseUrl: liveBase, key: 'probe-good-key' });
@@ -1109,7 +1110,7 @@ function boot(port, workspaces, attemptsLeft, extraEnv) {
     const knobs = await j('GET', '/api/runtime/knobs');
     A.eq(knobs.status, 200, 'GET /api/runtime/knobs -> 200');
     A.ok(knobs.body.fields && knobs.body.fields.maxIters, 'knobs report the maxIters field');
-    A.eq(knobs.body.fields.maxIters.default, 0, 'maxIters defaults to unlimited');
+    A.eq(knobs.body.fields.maxIters.default, 4, 'maxIters defaults to four');
     A.eq(knobs.body.fields.maxConcurrentAgents.default, 10, 'agent concurrency defaults to all assigned USS Theseus Bridge agents');
     A.eq(knobs.body.fields.maxIters.saved, null, 'no saved override before any POST');
     const knobsSet = await j('POST', '/api/runtime/knobs', { maxIters: 55, cronTickMs: 30000 });
@@ -1138,6 +1139,38 @@ function boot(port, workspaces, attemptsLeft, extraEnv) {
     // ---- P1-7 STATION BACKUP: export excludes secrets; import round-trips + reset ----
     // first seed a real budget override so the export has something server-side to carry.
     await j('POST', '/api/budget/caps', { perRun: 7 });
+    const beforeRequest = await j('GET', '/api/budget/status');
+    const requestedCap = beforeRequest.body.caps.perWeek + 25;
+    const badRequest = await j('POST', '/api/budget/request', { scope: 'perWeek', amountUsd: requestedCap, task: 'finish migration' });
+    A.eq(badRequest.status, 400, 'budget proposals require a reason before they can be stored');
+    const tinyRequest = await j('POST', '/api/budget/request', { scope: 'perWeek', amountUsd: 0.0000001, task: 'finish migration', reason: 'small limit' });
+    A.eq(tinyRequest.status, 400, 'a positive proposal that rounds to unlimited is rejected');
+    const noConfirm = await j('POST', '/api/budget/request/review', { id: 'missing', decision: 'approve' });
+    A.eq(noConfirm.status, 400, 'review requires explicit confirmation and a decision');
+    const request = await j('POST', '/api/budget/request', {
+      scope: 'perWeek', amountUsd: requestedCap, task: 'finish migration', reason: 'complete remaining provider calls'
+    });
+    A.eq(request.status, 201, 'the budget request is durably recorded');
+    A.eq(request.body.request.status, 'pending', 'a new request is pending Q review');
+    A.eq(request.body.request.task, 'finish migration', 'the request records its task');
+    A.eq(request.body.request.reason, 'complete remaining provider calls', 'the request records its reason');
+    A.eq(request.body.request.amountUsd, requestedCap, 'the request records the total requested cap');
+    A.eq((await j('GET', '/api/budget/status')).body.caps.perWeek, beforeRequest.body.caps.perWeek, 'proposal creation does not change the cap');
+    const deniedRequest = await j('POST', '/api/budget/request/review', {
+      id: request.body.request.id, decision: 'deny', confirm: true
+    });
+    A.eq(deniedRequest.status, 503, 'a local request cannot decide without the verified Slack channel');
+    const stillPending = await j('GET', '/api/budget/status');
+    A.eq(stillPending.body.requests.find(r => r.id === request.body.request.id).status, 'pending', 'an unavailable Slack review leaves the request pending');
+    A.eq(stillPending.body.caps.perWeek, beforeRequest.body.caps.perWeek, 'an unavailable Slack review leaves limits unchanged');
+    const approvalRequest = await j('POST', '/api/budget/request', {
+      scope: 'perWeek', amountUsd: requestedCap, task: 'finish migration', reason: 'complete remaining provider calls'
+    });
+    const approvedRequest = await j('POST', '/api/budget/request/review', {
+      id: approvalRequest.body.request.id, decision: 'approve', confirm: true
+    });
+    A.eq(approvedRequest.status, 503, 'a local request cannot apply a cap without Q’s Slack decision');
+    A.eq((await j('GET', '/api/budget/status')).body.caps.perWeek, beforeRequest.body.caps.perWeek, 'a local review request cannot apply a cap');
     const exp = await j('POST', '/api/config/export', { sections: { settings: { theme: 'blue' }, autonomy: { initiative: 'wait', reach: 'sandbox' } } });
     A.eq(exp.status, 200, 'POST /api/config/export -> 200');
     A.eq(exp.body.starnetExport, 1, 'the export carries the schema-version pivot');
@@ -1152,6 +1185,8 @@ function boot(port, workspaces, attemptsLeft, extraEnv) {
     A.eq(rst.status, 200, 'POST /api/config/reset{budget} -> 200');
     const afterReset = await j('GET', '/api/budget/status');
     A.ok(!Object.prototype.hasOwnProperty.call(afterReset.body.saved, 'perRun'), 'budget override cleared by reset');
+    A.ok(afterReset.body.requests.some(r => r.id === approvalRequest.body.request.id && r.status === 'pending'),
+      'resetting caps preserves pending request history');
     const imp = await j('POST', '/api/config/import', { envelope: exp.body });
     A.eq(imp.status, 200, 'POST /api/config/import -> 200');
     A.ok(imp.body.applied.indexOf('budget') >= 0, 'import reports budget applied');

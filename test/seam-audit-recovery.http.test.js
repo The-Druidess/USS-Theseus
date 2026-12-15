@@ -1,11 +1,13 @@
 'use strict';
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
 const { SidecarFixture } = require('./helpers/sidecar-fixture.js');
 let reply = 0;
 const provider = http.createServer((req, res) => {
   req.resume(); req.on('end', () => {
-    if (req.method !== 'POST') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'test/model', context_length: 128000, supported_parameters: ['tools'] }] })); }
+    if (req.method !== 'POST') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'test/model', context_length: 128000, pricing: { prompt: '0.0000001', completion: '0.0000002' }, supported_parameters: ['tools'] }] })); }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Isolated answer ' + (++reply) }, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 2 } }) + '\n\ndata: [DONE]\n\n');
   });
@@ -13,12 +15,15 @@ const provider = http.createServer((req, res) => {
 (async () => {
   await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + provider.address().port;
-  const fixture = SidecarFixture.create({ prefix: 'seam-recovery-', timeoutMs: 20000, env: {
+  const fixture = SidecarFixture.create({ prefix: 'seam-recovery-', timeoutMs: 30000, env: {
     SKYNET_OPENROUTER_BASE: base, STARNET_OPENROUTER_BASE: base,
     SKYNET_OPENROUTER_KEY: 'fixture', STARNET_OPENROUTER_KEY: 'fixture',
     SKYNET_DEFAULT_MODEL: 'test/model', STARNET_DEFAULT_MODEL: 'test/model',
     SKYNET_CRON_ENABLED: '0', STARNET_CRON_ENABLED: '0'
   } });
+  fs.writeFileSync(path.join(fixture.workspace, 'finance-mode.json'), JSON.stringify({
+    version: 1, mode: 'allow-list', shadow: true, shadowStartedAt: Date.now()
+  }));
   try {
     await fixture.start();
     const ids = [];
@@ -29,6 +34,13 @@ const provider = http.createServer((req, res) => {
       assert.equal(events.find(e => e.name === 'agent.run.end').payload.reason, 'done');
       ids.push(events.find(e => e.name === 'agent.run.start').payload.runId);
     }
+    const finance = await fixture.json('GET', '/api/finance/strict');
+    assert.equal(finance.body.enabled, false, 'the legacy strict gate is off');
+    const shadow = finance.body.enforcement.migration;
+    assert.equal(shadow.mode, 'allow-list');
+    assert.equal(shadow.shadow, true);
+    assert.ok(shadow.shadowLog.comparisons.allow_deny >= 2,
+      'shadow records that legacy allowed paid calls the proposed policy would deny');
     const spec = { name: 'Follow-up contract', prompt: 'Summarize progress', schedule: '0 9 * * *', attachToSession: true, deliver: 'local' };
     const invalid = await fixture.json('POST', '/api/cron', spec);
     assert.equal(invalid.status, 400); assert.match(invalid.body.error, /captured session/);

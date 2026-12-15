@@ -2084,7 +2084,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       desc: 'This agent’s individual directive. Saved changes apply to its standing instructions; other agents may request a read-only copy.',
       ph: 'Write this agent’s individual directive.' },
     { key: 'directiveDraft', file: 'pending-directive-draft.md', badge: 'NOT ACTIVE',
-      desc: 'A preserved draft from the former Q role editor. Saving this draft does not activate it; copy it to directive.md to apply it.',
+      desc: 'A pending individual directive. Saving this draft does not activate it; copy it to directive.md to apply it.',
       ph: 'Pending directive draft.' },
     { key: 'manual', file: 'operating-manual.md', badge: 'YOU WRITE THIS',
       desc: 'House rules appended to every run — tone, format, the do-nots. Always obeyed.',
@@ -2809,7 +2809,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
     const purpose = CONFIG_FILES.find(f => f.key === 'purpose');
     const content = [
       purpose ? fileCard(a, purpose) : '',
-      CONFIG_FILES.filter(f => f.key !== 'purpose' && (f.key !== 'directiveDraft' || docVal(a, f.key))).map(f => fileCard(a, f)).join(''),
+      CONFIG_FILES.filter(f => f.key !== 'purpose').map(f => fileCard(a, f)).join(''),
       modelCard(a), personaCard(a),
       agSkills(a.id) + accessAnswerCard(a), agCommand(a)
     ];
@@ -6564,9 +6564,9 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
     _creditsLinkPoll = setInterval(tick, 2000);
   }
 
-  // BUDGET panel — read the live caps + real spend from the sidecar, fill the four inputs, wire SAVE / RESET.
+  // BUDGET panel — read the live caps + real spend from the sidecar, fill the inputs, wire SAVE / RESET.
   // Caps persist server-side and apply live; this is the ONLY UI for money limits (previously env-var-only).
-  const BG_KEYS = ['perRun', 'perAgent', 'perDay', 'global'];
+  const BG_KEYS = ['perRun', 'perAgent', 'perDay', 'perWeek', 'perMonth', 'global'];
   function wireBudget(body) {
     const form = body.querySelector('#budget-form');
     if (!form) return;
@@ -6575,6 +6575,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
     const saveBtn = body.querySelector('#bg-save');
     const resetBtn = body.querySelector('#bg-reset');
     const inputOf = k => body.querySelector('#bg-' + k);
+    const requestsEl = body.querySelector('#budget-requests');
     // .msg is red by default; the `ok` modifier turns it gold. So a success passes ok=true, an error passes nothing.
     const setMsg = (t, ok) => { if (msgEl) { msgEl.textContent = t || ''; msgEl.className = 'msg' + (ok ? ' ok' : ''); } };
     let loaded = false;
@@ -6591,7 +6592,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       if (strictEl) {
         strictEl.hidden = !st.strictFinance?.enabled;
         strictEl.textContent = st.strictFinance?.enabled
-          ? 'STRICT FINANCE ACTIVE - LOCAL ONLY. Paid and unknown-cost actions are blocked before dispatch. These legacy caps and RESUME cannot override it. Calendar policy: $50/day, $500/Monday-Sunday week, $1000/month (America/Phoenix). No paid reservation adapter is enabled.'
+          ? 'STRICT FINANCE ACTIVE - LOCAL ONLY. Paid and unknown-cost provider calls are blocked before dispatch. Authorized Slack traffic is an exception; its charges are unverified and outside strict reservations. These legacy caps and RESUME cannot override it. Calendar policy: $50/day, $500/Monday-Sunday week, $1000/month (America/Phoenix). No paid reservation adapter is enabled.'
           : '';
       }
       const caps = st.caps;
@@ -6650,11 +6651,15 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
             : 'Spend history unavailable — the spend record could not be read, so your spending limits can’t be checked. Restart StarNet; if this stays, the spend files in your workspaces folder are damaged.';
       } else if (spendEl) {
         const today = fmtUsd(st && st.spentToday), life = fmtUsd(st && st.lifetime);
+        const week = fmtUsd(st && st.week && st.week.usd), month = fmtUsd(st && st.month && st.month.usd);
         const runs = (st && typeof st.runs === 'number') ? st.runs : 0;
-        spendEl.innerHTML = 'SPENT TODAY <b>' + today + '</b> &nbsp;·&nbsp; LIFETIME <b>' + life + '</b> <span class="dim">(' + runs + ' run' + (runs === 1 ? '' : 's') + ')</span>';
+        spendEl.innerHTML = 'SPENT TODAY <b>' + today + '</b> &nbsp;·&nbsp; THIS WEEK <b>' + week
+          + '</b> &nbsp;·&nbsp; THIS MONTH <b>' + month + '</b> &nbsp;·&nbsp; LIFETIME <b>' + life
+          + '</b> <span class="dim">(' + runs + ' run' + (runs === 1 ? '' : 's') + ')</span>';
       }
       paintUnsettled(st);
       paintPools(st);
+      paintRequests(st);
     };
     // INTERRUPTED RUNS — a run that stopped before its spend was booked leaves that spend unknown, and a limit the
     // Commander chose refuses every paid run until it is known. One row per run (/api/budget/status `unsettled`, only
@@ -6733,21 +6738,19 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
         unsettledEl.appendChild(row);
       }
     };
-    // Soft-pool truth + the one-click RESUME. /api/budget/status carries the governor's live pool reads
-    // (day/global: {usd, cap, base} — null when ungoverned). A pool is HIT when spend reached its session cap;
-    // before this surface a hit pool silently refused every new run and the station just read as dead.
-    // POST /api/budget/resume grants one more base-cap of headroom for the rest of the session (server-enforced).
+    // Pool truth + Commander-approved RESUME. /api/budget/status carries the live pool reads
+    // ({usd, cap, base} — null when ungoverned).
     const poolsEl = body.querySelector('#budget-pools');
     const paintPools = (st) => {
       if (!poolsEl) return;
       poolsEl.textContent = '';
-      for (const scope of ['day', 'global']) {
+      for (const scope of ['day', 'week', 'month', 'global']) {
         const p = st && st[scope];
         if (!p || typeof p.usd !== 'number' || typeof p.cap !== 'number' || !(p.cap > 0)) continue;   // ungoverned — nothing to claim
         if (p.usd < p.cap) continue;   // headroom left — the inputs above already tell the story
         const row = document.createElement('div');
         row.className = 'set-row bg-pool-hit';
-        const label = scope === 'day' ? 'DAY POOL' : 'GLOBAL POOL';
+        const label = scope.toUpperCase() + ' POOL';
         const txt = document.createElement('span');
         txt.innerHTML = label + ' CAP HIT — <b>' + fmtUsd(p.usd) + '</b> of <b>' + fmtUsd(p.cap) + '</b>. New runs are paused by the governor.';
         const btn = document.createElement('button');
@@ -6768,6 +6771,58 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
         poolsEl.appendChild(row);
       }
     };
+    const reviewBudgetRequest = (request, decision, button) => {
+      button.disabled = true; setMsg('asking Q to decide in Slack…');
+      Harness.api.post('/api/budget/request/review', { id: request.id, decision, confirm: true })
+        .then(({ ok, j }) => {
+          if (!ok) { setMsg((j && j.error) || 'could not request Slack review'); sfx('bad'); button.disabled = false; return; }
+          refresh().then(() => {
+            setMsg('Sent to #mailpod; waiting for Q’s verified Slack decision.', true);
+            sfx('click');
+          });
+        })
+        .catch(() => { setMsg('could not reach the sidecar'); sfx('bad'); button.disabled = false; });
+    };
+    const paintRequests = (st) => {
+      if (!requestsEl) return;
+      requestsEl.textContent = '';
+      if (st && st.requestsAvailable === false) {
+        requestsEl.textContent = st.requestsError || 'Budget request storage is unavailable; no requests can be reviewed.';
+        return;
+      }
+      const all = Array.isArray(st && st.requests) ? st.requests : [];
+      const pending = all.filter(request => request && request.status === 'pending');
+      const history = all.filter(request => request && request.status !== 'pending').slice(-10);
+      const list = pending.concat(history);
+      if (!list.length) { requestsEl.textContent = 'No budget increase requests.'; return; }
+      for (const request of list) {
+        const row = document.createElement('div');
+        row.className = 'set-row bg-budget-request';
+        const details = document.createElement('span');
+        const requestedAt = typeof request.requestedAt === 'number' ? new Date(request.requestedAt).toLocaleString() : 'time unknown';
+        details.textContent = (request.status === 'pending' ? 'PENDING' : request.status.toUpperCase()) + ' — ' +
+          String(request.scope || 'unknown scope') + ' cap to ' + fmtUsd(request.amountUsd) + ' · ' +
+          String(request.task || 'task not supplied') + ' · ' + String(request.reason || 'reason not supplied') + ' · ' + requestedAt;
+        row.appendChild(details);
+        if (request.status === 'pending') {
+          const approve = document.createElement('button');
+          approve.className = 'bb sm'; approve.textContent = 'REQUEST APPROVAL';
+          approve.addEventListener('click', () => reviewBudgetRequest(request, 'approve', approve));
+          const deny = document.createElement('button');
+          deny.className = 'bb xs'; deny.textContent = 'REQUEST DENIAL';
+          deny.addEventListener('click', () => reviewBudgetRequest(request, 'deny', deny));
+          row.appendChild(approve); row.appendChild(deny);
+        } else {
+          const reviewer = document.createElement('span');
+          reviewer.className = 'dim';
+          reviewer.textContent = request.reviewChannelId
+            ? ' · reviewed by Q in Slack'
+            : ' · reviewed by ' + String(request.reviewedBy || 'Commander');
+          row.appendChild(reviewer);
+        }
+        requestsEl.appendChild(row);
+      }
+    };
     const refresh = () => Harness.api.get('/api/budget/status').then(paint)
       .catch(() => { loaded = false; enable(false); if (spendEl) spendEl.textContent = 'spend unavailable'; });   // never paint an error body as $0 spend
     refresh();
@@ -6780,11 +6835,9 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
         const n = raw === '' ? 0 : Number(raw);   // blank -> "no cap" (0), matching the placeholder semantics
         if (!isFinite(n) || n < 0) { setMsg(k + ': enter a number ≥ 0 (leave blank or 0 for no cap)'); sfx('bad'); el.focus(); return; }
         const was = painted[k];
-        // Only a value the Commander CHANGED is a choice. Saving an untouched field turned the shipped soft day rail
-        // into a strict saved cap (fail-closed whenever spend history is uncertain — DECISIONS.md "Strict vs soft").
+        // Only a value the Commander CHANGED is a choice; untouched shipped defaults remain defaults.
         if (was && n === was.v) continue;
-        // Typing the environment default back into a SAVED limit clears the override, so "back to default" is the real
-        // default (the day rail soft again), not a saved copy of it.
+        // Typing the environment default back into a SAVED limit clears the override.
         if (was && was.saved && typeof paintedEnv[k] === 'number' && n === paintedEnv[k]) { payload[k] = null; continue; }
         payload[k] = n;
       }
@@ -6987,7 +7040,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
   // saved overrides. Precedence (env > saved > default) is enforced + reported by the sidecar; the UI just shows
   // whether a field is env-locked (read-only + a note) or a saved override.
   const ADV_FIELDS = [
-    { key: 'maxIters', label: 'MAX ITERATIONS', hint: 'optional tool-turn ceiling for one run. 0 = unlimited (default).', min: 0, max: 200, step: 1 },
+    { key: 'maxIters', label: 'MAX ITERATIONS', hint: 'tool-turn ceiling for one run. The default is 4; 0 = unlimited.', min: 0, max: 200, step: 1 },
     { key: 'maxConcurrentAgents', label: 'MAX CONCURRENT AGENTS', hint: 'simultaneous-agent ceiling. The default 10 covers the assigned USS Theseus Bridge crew; 0 = unlimited.', min: 0, max: 32, step: 1 },
     { key: 'consentTimeoutMs', label: 'CONSENT TIMEOUT (MS)', hint: 'how long a permission prompt waits for your answer before auto-denying (so a run never hangs).', min: 5000, max: 600000, step: 1000 },
     { key: 'cronTickMs', label: 'ROUTINE TICK (MS)', hint: 'how often the scheduler checks for due routines.', min: 5000, max: 600000, step: 1000 }
@@ -7380,16 +7433,23 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       '<p class="set-about">Limits apply to recorded agent spending. <b>Blank or 0 means no cap.</b> Changes take effect when you save; unsaved limits follow their environment defaults.</p>' +
       '<p id="budget-strict" class="set-about" role="status" hidden></p>' +
       '<div id="budget-spend" class="set-row dim">reading spend…</div>' +
+      '<h4 class="ms-h">BUDGET CHANGE REQUESTS <span class="dim">— Q review required</span></h4>' +
+      '<p class="set-about">Each proposal records its task, reason, scope, and requested total cap. Request review here; Q decides in Slack #mailpod.</p>' +
+      '<div id="budget-requests"></div>' +
       '<div id="budget-unsettled"></div>' +   // interrupted runs whose charge is unknown + their SETTLE (only rendered when one exists)
-      '<div id="budget-pools"></div>' +   // soft-pool cap state + the one-click RESUME (only rendered when a pool is actually hit)
+      '<div id="budget-pools"></div>' +   // cap state + explicit RESUME controls (only rendered when a pool is hit)
       '<div class="mc-form" id="budget-form">' +
         '<div class="set-row"><label for="bg-perRun">PER RUN <span class="src-badge" id="bg-src-perRun" hidden></span></label><input id="bg-perRun" class="key-input bg-cap" type="number" min="0" step="0.01" inputmode="decimal" autocomplete="off" placeholder="blank or 0 = no cap"></div>' +
-        '<div class="mc-hint">Hard ceiling for a single agent run. The run stops the moment it would exceed this.</div>' +
+        '<div class="mc-hint">Limit for a metered agent run, checked between calls. A call may exceed the remaining amount.</div>' +
         '<div class="mc-hint" id="bg-managed-hint" hidden></div>' +   // #53: the StarNet-credit default, painted from /api/budget/status
         '<div class="set-row"><label for="bg-perAgent">PER AGENT <span class="src-badge" id="bg-src-perAgent" hidden></span></label><input id="bg-perAgent" class="key-input bg-cap" type="number" min="0" step="0.01" inputmode="decimal" autocomplete="off" placeholder="blank or 0 = no cap"></div>' +
         '<div class="mc-hint">Lifetime cap on any one agent’s total spend across all its runs.</div>' +
-        '<div class="set-row"><label for="bg-perDay">PER DAY <span class="src-badge" id="bg-src-perDay" hidden></span></label><input id="bg-perDay" class="key-input bg-cap" type="number" min="0" step="0.01" inputmode="decimal" autocomplete="off" placeholder="blank or 0 = no cap"></div>' +
-        '<div class="mc-hint">Total spend across every agent in a rolling 24-hour window.</div>' +
+        '<div class="set-row"><label for="bg-perDay">PER CALENDAR DAY <span class="src-badge" id="bg-src-perDay" hidden></span></label><input id="bg-perDay" class="key-input bg-cap" type="number" min="0" step="0.01" inputmode="decimal" autocomplete="off" placeholder="blank or 0 = no cap"></div>' +
+        '<div class="mc-hint">Total spend across every agent per calendar day (America/Phoenix).</div>' +
+        '<div class="set-row"><label for="bg-perWeek">PER WEEK <span class="src-badge" id="bg-src-perWeek" hidden></span></label><input id="bg-perWeek" class="key-input bg-cap" type="number" min="0" step="0.01" inputmode="decimal" autocomplete="off" placeholder="blank or 0 = no cap"></div>' +
+        '<div class="mc-hint">Total spend per Monday-to-Sunday calendar week (America/Phoenix).</div>' +
+        '<div class="set-row"><label for="bg-perMonth">PER MONTH <span class="src-badge" id="bg-src-perMonth" hidden></span></label><input id="bg-perMonth" class="key-input bg-cap" type="number" min="0" step="0.01" inputmode="decimal" autocomplete="off" placeholder="blank or 0 = no cap"></div>' +
+        '<div class="mc-hint">Total spend per calendar month (America/Phoenix).</div>' +
         '<div class="set-row"><label for="bg-global">GLOBAL <span class="src-badge" id="bg-src-global" hidden></span></label><input id="bg-global" class="key-input bg-cap" type="number" min="0" step="0.01" inputmode="decimal" autocomplete="off" placeholder="blank or 0 = no cap"></div>' +
         '<div class="mc-hint">All-time ceiling across everything. The last line of defence.</div>' +
         '<div class="mc-acts">' +

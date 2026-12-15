@@ -7251,15 +7251,15 @@ const Chat = (() => {
     renderQueued();
     if (typeof SFX !== 'undefined' && SFX.type) SFX.type();
   }
+  function isQueued(text) {
+    return !!(activeWs && (queued.get(activeWs.id) || []).includes(String(text)));
+  }
   function sendOrQueue(text) {
     const value = String(text == null ? '' : text).trim();
     if (!value || !activeWs) return { ok: false, state: 'empty' };
     if (activeWs.conversationMode === 'group' && typeof GroupChat !== 'undefined') {
       send(value);
       return { ok: true, state: 'started', workstreamId: activeWs.id };
-    }
-    function isQueued(text) {
-      return !!(activeWs && (queued.get(activeWs.id) || []).includes(String(text)));
     }
     if (isBusy()) {
       enqueue(value);
@@ -7456,6 +7456,8 @@ const Chat = (() => {
     const what = scope === 'run' ? 'hit the ' + cap + 'per-run spend cap'
       : scope === 'agent' ? 'this agent hit its ' + cap + 'lifetime spend cap'
       : scope === 'day' ? 'hit the ' + cap + 'daily spend cap'
+      : scope === 'week' ? 'hit the ' + cap + 'weekly spend cap'
+      : scope === 'month' ? 'hit the ' + cap + 'monthly spend cap'
       : scope === 'global' ? 'hit the ' + cap + 'all-time spend cap'
       : 'hit a spend cap';
     // A per-RUN stop says "raise", never "remove": a StarNet-credit run with PER RUN at 0 still stops at the

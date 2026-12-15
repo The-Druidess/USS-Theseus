@@ -1,6 +1,8 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const text=fs.readFileSync('frontend/app/stationui.js','utf8');
+assert.match(text,/Request review here; Q decides in Slack #mailpod/);
+assert.match(text,/checked between calls\. A call may exceed the remaining amount/);
 const code=text.slice(text.indexOf('  const BG_KEYS ='),text.indexOf('  // MODELS panel'));
 const tick=()=>new Promise(r=>setImmediate(r));
 (async()=>{
@@ -8,8 +10,8 @@ const tick=()=>new Promise(r=>setImmediate(r));
   const nodes=new Map(); const node=id=>{if(!nodes.has(id))nodes.set(id,{value:'',style:{},classList:{toggle(){}},addEventListener(k,fn){this[k]=fn;}});return nodes.get(id);};
   let resolve, reject, posts=0;
   const ready=new Promise((a,b)=>{resolve=a;reject=b});
-  const caps={perRun:1,perAgent:2,perDay:3,global:4};
-  const status={caps,saved:caps,envDefaults:caps,spentToday:0.5,lifetime:1,runs:2,accounting:{complete:true,durable:true}};
+  const caps={perRun:1,perAgent:2,perDay:3,perWeek:5,perMonth:7,global:4};
+  const status={caps,saved:caps,envDefaults:caps,spentToday:0.5,lifetime:1,runs:2,week:{usd:1,cap:5,base:5},month:{usd:1,cap:7,base:7},accounting:{complete:true,durable:true}};
   if(mode==='unknown'){status.accounting.complete=false;status.spentToday=status.lifetime=null;}
   vm.runInNewContext(code+';wireBudget(body)',{body:{querySelector:node},Harness:{api:{get:()=>ready,post:async()=>{posts++;return {ok:true,j:status};}}},fmtUsd:n=>'$'+n,sfx(){},document:{}});
   assert.equal(node('#bg-save').disabled,true);node('#bg-save').click();assert.equal(posts,0);
@@ -30,27 +32,41 @@ const tick=()=>new Promise(r=>setImmediate(r));
    fmtUsd:n=>'$'+n,sfx(){},document:{createElement:mkNode,createTextNode:t=>({textContent:String(t)})}});
   return {node,posts,gets};
  };
+ // ---- agent-raised limits stay pending until Q replies in the verified Slack channel ----
+ {
+  const defaults={perRun:1,perAgent:0,perDay:50,perWeek:500,perMonth:1000,global:0};
+  const request={id:'req-1',scope:'perDay',amountUsd:75,task:'finish migration',reason:'remaining provider calls',requestedAt:Date.now(),status:'pending'};
+  const st={caps:defaults,saved:{},envDefaults:defaults,spentToday:0,lifetime:0,runs:0,requests:[request],requestsAvailable:true,
+    week:{usd:0,cap:500,base:500},month:{usd:0,cap:1000,base:1000},accounting:{complete:true,durable:true}};
+  const {node,posts}=harness(st);await tick();
+  const row=node('#budget-requests').children[0];
+  assert.match(row.textContent,/PENDING — perDay cap to \$75/);
+  assert.match(row.textContent,/finish migration/);assert.match(row.textContent,/remaining provider calls/);
+  row.children[1].click();await tick();await tick();
+  assert.deepEqual(posts[0],['/api/budget/request/review',{id:'req-1',decision:'approve',confirm:true}]);
+  assert.match(node('#budget-msg').textContent,/Sent to #mailpod; waiting for Q’s verified Slack decision/);
+ }
  // ---- SPEND-3: SAVE posts only what the Commander changed; typing the default back into a saved limit clears it ----
  {
-  const envDefaults={perRun:0,perAgent:0,perDay:25,global:0};
-  const st={caps:{...envDefaults},saved:{},envDefaults,spentToday:0,lifetime:0,runs:0,accounting:{complete:true,durable:true}};
+  const envDefaults={perRun:1,perAgent:0,perDay:50,perWeek:500,perMonth:1000,global:0};
+  const st={caps:{...envDefaults},saved:{},envDefaults,spentToday:0,lifetime:0,runs:0,week:{usd:0,cap:500,base:500},month:{usd:0,cap:1000,base:1000},accounting:{complete:true,durable:true}};
   const {node,posts}=harness(st);await tick();
   node('#bg-save').click();await tick();
-  assert.equal(posts.length,0,'an untouched form posts nothing (the shipped day rail stays soft)');assert.match(node('#budget-msg').textContent,/no changes/);
-  node('#bg-perDay').value='25.0';node('#bg-global').value='';node('#bg-save').click();await tick();
+  assert.equal(posts.length,0,'an untouched form posts nothing (the shipped defaults remain unchanged)');assert.match(node('#budget-msg').textContent,/no changes/);
+  node('#bg-perDay').value='50.0';node('#bg-global').value='';node('#bg-save').click();await tick();
   assert.equal(posts.length,0,'a retyped identical value or a blank over a painted 0 is not a change');
   node('#bg-perRun').value='2';node('#bg-save').click();await tick();
   assert.deepEqual(posts[0],['/api/budget/caps',{perRun:2}],'only the edited key is posted — no perDay');
-  const savedDay={caps:{...envDefaults,perDay:50},saved:{perDay:50},envDefaults,spentToday:0,lifetime:0,runs:0,accounting:{complete:true,durable:true}};
+  const savedDay={caps:{...envDefaults,perDay:60},saved:{perDay:60},envDefaults,spentToday:0,lifetime:0,runs:0,week:{usd:0,cap:500,base:500},month:{usd:0,cap:1000,base:1000},accounting:{complete:true,durable:true}};
   const h2=harness(savedDay);await tick();
-  h2.node('#bg-perDay').value='25';h2.node('#bg-save').click();await tick();
+  h2.node('#bg-perDay').value='50';h2.node('#bg-save').click();await tick();
   assert.deepEqual(h2.posts[0],['/api/budget/caps',{perDay:null}],'typing the default back into a saved limit clears the override');
   h2.node('#bg-perDay').value='30';h2.node('#bg-save').click();await tick();
   assert.deepEqual(h2.posts[1],['/api/budget/caps',{perDay:30}],'a real new value is saved');
  }
  // ---- SPEND-1/2: the copy names the cause; interrupted runs are listed and settled only by the Commander ----
  {
-  const base={caps:{perRun:0,perAgent:0,perDay:75,global:0},saved:{perDay:75},envDefaults:{perRun:0,perAgent:0,perDay:25,global:0},spentToday:null,lifetime:null,runs:null};
+  const base={caps:{perRun:1,perAgent:0,perDay:75,perWeek:500,perMonth:1000,global:0},saved:{perDay:75},envDefaults:{perRun:1,perAgent:0,perDay:50,perWeek:500,perMonth:1000,global:0},spentToday:null,lifetime:null,runs:null};
   const settledReply={...base,spentToday:1.62,lifetime:3,runs:4,unsettled:[],atLeast:null,accounting:{complete:true,durable:true,readError:null,writeError:null}};
   const st={...base,accounting:{complete:false,durable:true,readError:'UNSETTLED_SPEND',writeError:null,unsettledRuns:2},atLeast:{today:1.2,lifetime:2.6,runs:3},
    unsettled:[{runId:'r1',agentId:'agent',ts:Date.now(),title:'Fix the build',provider:'openrouter',model:'test/m',runCapUsd:0.5},{runId:'r2',agentId:'scout',ts:null,title:'',provider:null,model:null,runCapUsd:null}]};
@@ -96,7 +112,8 @@ const tick=()=>new Promise(r=>setImmediate(r));
   assert.equal(h4.gets.length,2);assert.equal(h4.node('#budget-unsettled').children.length,0);assert.match(h4.node('#budget-msg').textContent,/no unsettled spend/);
  }
  for(const [acc,re,not] of [[{complete:true,durable:false,writeError:'ENOSPC'},/Restart StarNet/,/Settle/],[{complete:false,durable:true,readError:'SPEND_RECEIPT_CONFLICT'},/could not be read/,/Settle/]]){
-  const {node}=harness({caps:{perRun:0,perAgent:0,perDay:25,global:0},saved:{},envDefaults:{perRun:0,perAgent:0,perDay:25,global:0},spentToday:null,accounting:acc,unsettled:[]});await tick();
+  const defaults={perRun:1,perAgent:0,perDay:50,perWeek:500,perMonth:1000,global:0};
+  const {node}=harness({caps:defaults,saved:{},envDefaults:defaults,spentToday:null,accounting:acc,unsettled:[]});await tick();
   assert.match(node('#budget-spend').textContent,/unavailable/);assert.match(node('#budget-spend').textContent,re);assert.doesNotMatch(node('#budget-spend').textContent,not);
   assert.equal(node('#budget-unsettled').children.length,0);
  }

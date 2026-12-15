@@ -1,4 +1,4 @@
-/* node test/budget-caps.test.js — P0-2 SETTINGS → Budget: the four USD caps get a UI + server-side
+/* node test/budget-caps.test.js — P0-2 SETTINGS → Budget: the six USD caps get a UI + server-side
    persistence + live apply, ON TOP of the existing env-var config (additive). Three layers:
    1) PURE resolve/validate (sidecar/budgetcaps.js): env→override precedence, 0 = "no cap", RESET semantics,
       strict validation (>=0, ceiling, clear-on-blank).
@@ -11,26 +11,34 @@ const path = require('path');
 const A = require('./_assert.js');
 const bc = require('../sidecar/budgetcaps.js');
 
-const ENV = { perRun: 3, perAgent: 5, perDay: 40, global: 100 };   // a fully-governed caps baseline (resolveCaps is pure — shipped defaults since 2026-07-23 are perRun $10, pools 0/ungoverned)
+const ENV = { perRun: 3, perAgent: 5, perDay: 40, perWeek: 500, perMonth: 1000, global: 100 };
+
+// A delegated run may narrow the configured limit, but cannot raise it.
+A.eq(bc.runCapUsd(1, 2, false), 1, 'a larger worker limit cannot override the station per-run cap');
+A.eq(bc.runCapUsd(1, 0.5, false), 0.5, 'a smaller worker limit still narrows the run');
+A.eq(bc.runCapUsd(1, '0.5', false), 0.5, 'numeric caller limits retain their prior behavior');
+A.eq(bc.runCapUsd(0, 2, false), 2, 'a caller limit applies when the station cap is disabled');
+A.eq(bc.runCapUsd(1, 2, true), 2, 'an explicit caller limit still applies to an unmetered run');
+A.eq(bc.runCapUsd(1, 0, true), Infinity, 'an unmetered run without a caller limit stays exempt');
 
 // ---------- 1. PURE resolve precedence ----------
 {
   // no overrides -> pure env defaults
-  A.eq(bc.resolveCaps(ENV, {}), { perRun: 3, perAgent: 5, perDay: 40, global: 100 }, 'no overrides -> env defaults verbatim');
-  A.eq(bc.resolveCaps(ENV, null), { perRun: 3, perAgent: 5, perDay: 40, global: 100 }, 'null overrides is safe -> env defaults');
+  A.eq(bc.resolveCaps(ENV, {}), ENV, 'no overrides -> env defaults verbatim');
+  A.eq(bc.resolveCaps(ENV, null), ENV, 'null overrides is safe -> env defaults');
 
   // a saved override wins for its key ONLY; unset keys still follow env
-  A.eq(bc.resolveCaps(ENV, { perDay: 25 }), { perRun: 3, perAgent: 5, perDay: 25, global: 100 }, 'a saved perDay wins; the rest stay env');
+  A.eq(bc.resolveCaps(ENV, { perDay: 25 }), { ...ENV, perDay: 25 }, 'a saved perDay wins; the rest stay env');
 
   // 0 is a REAL saved choice ("no cap") and beats a non-zero env default — the whole point of the UI
   A.eq(bc.resolveCaps(ENV, { global: 0 }).global, 0, 'saved 0 = no-cap overrides the non-zero env default');
 
   // multiple overrides
-  A.eq(bc.resolveCaps(ENV, { perRun: 10, perDay: 0, global: 250 }), { perRun: 10, perAgent: 5, perDay: 0, global: 250 }, 'mixed overrides resolve per key');
+  A.eq(bc.resolveCaps(ENV, { perRun: 10, perDay: 0, global: 250 }), { ...ENV, perRun: 10, perDay: 0, global: 250 }, 'mixed overrides resolve per key');
 
   // env default missing/negative -> 0 (never negative, never NaN)
   A.eq(bc.resolveCaps({ perRun: -5 }, {}).perRun, 0, 'a negative env default resolves to 0');
-  A.eq(bc.resolveCaps({}, {}), { perRun: 0, perAgent: 0, perDay: 0, global: 0 }, 'no env, no override -> all 0 (ungoverned)');
+  A.eq(bc.resolveCaps({}, {}), { perRun: 0, perAgent: 0, perDay: 0, perWeek: 0, perMonth: 0, global: 0 }, 'no env, no override -> all 0 (ungoverned)');
 }
 
 // ---------- 1b. cleanOverrides drops junk (corrupt persisted values can't grant headroom) ----------
@@ -71,6 +79,8 @@ const ENV = { perRun: 3, perAgent: 5, perDay: 40, global: 100 };   // a fully-go
 
   // micro-dollar clamp
   A.eq(bc.validateOverridesPatch({ perRun: 1.23456789 }, {}).overrides.perRun, 1.234568, 'value is clamped to micro-dollar precision');
+  A.eq(bc.validateOverridesPatch({ perRun: 0.0000001 }, {}).ok, false, 'a positive cap cannot round to unlimited');
+  A.eq(bc.validateOverridesPatch({ perRun: 0.0000005 }, {}).overrides.perRun, 0.000001, 'the smallest roundable positive cap stays positive');
 }
 
 // ---------- 3. PERSISTENCE round-trip through the host's {version,caps} envelope ----------
@@ -86,28 +96,39 @@ const ENV = { perRun: 3, perAgent: 5, perDay: 40, global: 100 };   // a fully-go
     const reload = bc.cleanOverrides(raw && raw.caps);
     A.eq(reload, { perRun: 2.5, global: 0 }, 'override survives a save→reload round-trip');
     const eff = bc.resolveCaps(ENV, reload);
-    A.eq(eff, { perRun: 2.5, perAgent: 5, perDay: 40, global: 0 }, 'reloaded override + env resolves to the expected effective caps');
+    A.eq(eff, { perRun: 2.5, perAgent: 5, perDay: 40, perWeek: 500, perMonth: 1000, global: 0 }, 'reloaded override + env resolves to the expected effective caps');
 
     // a corrupt caps blob -> empty overrides -> pure env (fail-open, no unintended headroom)
     fs.writeFileSync(tmp, JSON.stringify({ version: 1, caps: { perDay: -99, global: 'wipe' } }), 'utf8');
     const raw2 = JSON.parse(fs.readFileSync(tmp, 'utf8'));
-    A.eq(bc.resolveCaps(ENV, bc.cleanOverrides(raw2.caps)), { perRun: 3, perAgent: 5, perDay: 40, global: 100 }, 'corrupt persisted caps fall back to env defaults, never negative');
+    A.eq(bc.resolveCaps(ENV, bc.cleanOverrides(raw2.caps)), ENV, 'corrupt persisted caps fall back to env defaults, never negative');
   } finally { try { fs.unlinkSync(tmp); } catch (_) {} }
 }
 
 // ---------- 4. SOURCE GUARD: endpoint + status fields wired in the host ----------
 {
+  A.eq(bc.lineRunCapUsd(1, 0.005, false), 0.005, 'sub-cent line headroom is not raised');
+  A.eq(bc.lineRunCapUsd(1, 0, false), 0, 'zero line headroom remains zero');
+  A.eq(bc.lineRunCapUsd(0.002, 0.005, false), 0.002, 'line headroom does not raise an existing cap');
+  A.eq(bc.lineRunCapUsd(1, 0, true), 1, 'unmetered runs retain their existing behavior');
+  A.eq(bc.lineRunCapUsd(1, undefined, false), 1, 'runs without line headroom retain their cap');
+  A.eq(bc.managedRunCapUsd(bc.lineRunCapUsd(1, 0.005, false), 10, 2), 0.005, 'managed admission preserves sub-cent headroom');
+}
+
+{
   const idx = fs.readFileSync(path.join(__dirname, '..', 'sidecar', 'index.js'), 'utf8');
   A.ok(/\/api\/budget\/caps/.test(idx) && /handleBudgetCaps/.test(idx), 'POST /api/budget/caps route + handler present');
   A.ok(/require\('\.\/budgetcaps\.js'\)/.test(idx), 'host uses the pure budgetcaps helper (single source of logic)');
-  A.ok(/const budgetStore = makeDomainStore/.test(idx) && /budgetStore\.load\(\)\.value/.test(idx) && /budgetStore\.save\(budgetOverrides\)/.test(idx), 'caps persist via the normalized domain store (durable + .bak + read-back proof)');
+  A.ok(/const budgetStore = makeDomainStore/.test(idx) && /budgetStore\.load\(\)/.test(idx) && /budgetStore\.save\(\{/.test(idx), 'caps and approval requests persist via the normalized domain store');
+  A.ok(/function handleBudgetRequest\(/.test(idx) && /function handleBudgetRequestReview\(/.test(idx), 'agent requests are durable proposals with explicit Commander review');
   A.ok(/applyBudgetCaps/.test(idx) && /budget\.setCaps/.test(idx), 'saved caps apply LIVE to the governor (no restart)');
   A.ok(/spentToday:\s*known \? ledger\.usdForDay\(now\) : null/.test(idx), 'status exposes spentToday from the real ledger read path');
   A.ok(/lifetime:\s*ledger\.totalUsd/.test(idx), 'status exposes lifetime from the real ledger read path');
   // additive: the pre-existing flat perRun field is kept for back-compat
   A.ok(/perRun:\s*effectiveCaps\.perRun,\s*\/\/ back-compat/.test(idx), 'legacy flat perRun status field preserved');
   // the loop's per-run hard ceiling now reads the effective (persisted-or-env) cap, not the frozen env const
-  A.ok(/effectiveCaps\.perRun > 0 && isFinite\(effectiveCaps\.perRun\)/.test(idx), 'the loop reads the EFFECTIVE perRun (persisted-or-env)');
+  A.ok(/budgetCaps\.runCapUsd\(effectiveCaps\.perRun, o\.maxCostUsd, providerUnmetered\)/.test(idx), 'the loop applies the effective station perRun to caller limits');
+  A.ok(/budgetCaps\.runCapUsd\(effectiveCaps\.perRun, o\.maxCostUsd, fbUnmetered\)/.test(idx), 'metered fallbacks apply the effective station perRun too');
 }
 
 // ---------- 5. SOURCE GUARD: the frontend Budget panel ----------
@@ -116,7 +137,9 @@ const ENV = { perRun: 3, perAgent: 5, perDay: 40, global: 100 };   // a fully-go
   const css = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'css', 'app.css'), 'utf8');
   A.ok(/>Spending limits </.test(station), 'BUDGET section header present in SETTINGS');
   A.ok(/function wireBudget/.test(station) && /wireBudget\(body\)/.test(station), 'wireBudget builder present and called');
-  A.ok(/id="bg-perRun"/.test(station) && /id="bg-perAgent"/.test(station) && /id="bg-perDay"/.test(station) && /id="bg-global"/.test(station), 'all four cap inputs present');
+  A.ok(/id="bg-perRun"/.test(station) && /id="bg-perAgent"/.test(station) && /id="bg-perDay"/.test(station)
+    && /id="bg-perWeek"/.test(station) && /id="bg-perMonth"/.test(station) && /id="bg-global"/.test(station),
+  'all six cap inputs present');
   A.ok(/id="bg-save"/.test(station) && /id="bg-reset"/.test(station), 'SAVE + RESET controls present');
   A.ok(/\/api\/budget\/caps/.test(station), 'the panel posts to the caps endpoint');
   A.ok(/\/api\/budget\/status/.test(station), 'the panel reads live status');
@@ -126,28 +149,29 @@ const ENV = { perRun: 3, perAgent: 5, perDay: 40, global: 100 };   // a fully-go
   A.ok(/#budget-form .set-row/.test(css) && /input\[type=number\]\.key-input/.test(css), 'budget panel styles present (number-input phosphor + row layout)');
 }
 
-// ---- the SHIPPED defaults (2026-09-17): a fresh install is no longer ungoverned on the day pool ----------------
-// A customer's loop burned ~$98 overnight with every cap at 0. perDay now ships as a soft rail; everything else
-// stays off. The rail must be (a) a real cap the governor blocks on, (b) overridable to 0 from the UI, and
-// (c) beaten by an explicit env value — the same precedence every other cap already has.
+// ---- the selected shipped ceilings ---------------------------------------------------------------
 {
   const shipped = bc.shippedDefaults();
-  A.eq(shipped, { perRun: 0, perAgent: 0, perDay: 25, global: 0 }, 'perDay ships at $25; the other three stay off');
-  A.eq(bc.DEFAULT_PER_DAY_USD, 25, 'the constant the sidecar wires is the same number');
+  A.eq(shipped, { perRun: 1, perAgent: 0, perDay: 50, perWeek: 500, perMonth: 1000, global: 0 },
+    'the selected per-run/day/week/month ceilings ship enabled');
+  A.eq(bc.DEFAULT_PER_RUN_USD, 1, 'the per-run ceiling defaults to $1');
+  A.eq(bc.DEFAULT_PER_DAY_USD, 50, 'the day ceiling defaults to $50');
+  A.eq(bc.DEFAULT_PER_WEEK_USD, 500, 'the week ceiling defaults to $500');
+  A.eq(bc.DEFAULT_PER_MONTH_USD, 1000, 'the month ceiling defaults to $1,000');
   A.ok(bc.shippedDefaults() !== bc.shippedDefaults(), 'each call is a fresh copy (a caller cannot mutate the shipped table)');
   A.eq(bc.resolveCaps(shipped, {}), shipped, 'with nothing saved, the shipped defaults ARE the effective caps');
-  A.eq(bc.resolveCaps(shipped, { perDay: 0 }).perDay, 0, 'a saved 0 dials the shipped rail OFF (the Commander\'s explicit choice wins)');
+  A.eq(bc.resolveCaps(shipped, { perDay: 0 }).perDay, 0, 'a saved 0 is an explicit no-cap override');
   A.eq(bc.resolveCaps(shipped, { perDay: 100 }).perDay, 100, 'a saved value raises it');
-  A.eq(bc.resolveCaps(Object.assign({}, shipped, { perDay: 40 }), {}).perDay, 40, 'an env value (SKYNET_BUDGET_PER_DAY) replaces the shipped default');
-  // the governor actually blocks on it — this is the number that stops the overnight burn
+  A.eq(bc.resolveCaps(Object.assign({}, shipped, { perDay: 60 }), {}).perDay, 60, 'an env value (SKYNET_BUDGET_PER_DAY) replaces the shipped default');
+  // the governor enforces each selected shipped ceiling
   const B = require('../sidecar/budget.js');
-  const ev = B.evaluate({ day: shipped.perDay }, { day: 25.5 });
+  const ev = B.evaluate({ day: shipped.perDay, week: shipped.perWeek, month: shipped.perMonth }, { day: 50, week: 500, month: 999 });
   A.eq(ev.blocked, 'day', 'the day pool blocks once spend reaches the shipped cap');
-  A.eq(B.evaluate({ day: shipped.perDay }, { day: 24 }).blocked, null, 'and not before');
-  A.eq(B.evaluate({ day: shipped.perDay }, { day: 21 }).warn, ['day'], 'with the 80% warn band ahead of it');
+  A.eq(B.evaluate({ day: shipped.perDay }, { day: 49 }).blocked, null, 'the day cap does not block before its limit');
+  A.eq(B.evaluate({ day: shipped.perDay }, { day: 40 }).warn, ['day'], 'the day cap warns at the 80% threshold');
   // the SETTINGS → BUDGET copy still tells the truth: a value that is not saved reads as the environment default
   const station = require('fs').readFileSync(require('path').join(__dirname, '..', 'frontend', 'app', 'stationui.js'), 'utf8');
-  A.ok(/environment default/.test(station), 'the panel badges an unsaved cap as the default, so $25 never reads as something the user set');
+  A.ok(/environment default/.test(station), 'the panel badges an unsaved cap as the default');
 }
 
 // ---- issue #53: a StarNet-credit run never reserves the whole wallet by default ------------------------------
@@ -157,7 +181,7 @@ const ENV = { perRun: 3, perAgent: 5, perDay: 40, global: 100 };   // a fully-go
 {
   const D = bc.DEFAULT_MANAGED_PER_RUN_USD;
   A.eq(D, 2, 'the managed per-run default is $2 (a fifth of the $10 minimum top-up)');
-  A.ok(D < bc.DEFAULT_PER_DAY_USD, 'it sits well under the $25/day rail, so the day rail stays the backstop');
+  A.ok(D < bc.DEFAULT_PER_DAY_USD, 'it sits below the selected $50/day ceiling');
   A.eq(bc.managedRunCapUsd(0, 10, D), 2, 'no cap chosen + $10 wallet -> reserve $2, not $10');
   A.eq(bc.managedRunCapUsd(Infinity, 10, D), 2, 'an "ungoverned" (Infinity) run cap is treated as no cap chosen');
   A.eq(bc.managedRunCapUsd(0, 1.2, D), 1.2, 'a wallet under the default is clamped, never refused for a cap nobody chose');

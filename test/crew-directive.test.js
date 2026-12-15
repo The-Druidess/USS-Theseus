@@ -5,6 +5,7 @@ const path = require('node:path');
 const { makeCrewDirectiveTool, DIRECTIVE_LANGUAGE } = require('../sidecar/tools/builtin/crew-directive.js');
 const { makeRegistry } = require('../sidecar/tools/registry.js');
 const { resolveTools } = require('../sidecar/capability/resolve.js');
+const { enforceEnabledToolsets, enforceRunAuthority, makeRunAuthority } = require('../sidecar/inputpolicy.js');
 
 global.localStorage = { getItem: () => null, setItem: () => {} };
 const Q = require('../frontend/app/qterminal.js');
@@ -39,6 +40,17 @@ assert.match(firstOfficer.docs.directive, /FIRST OFFICER \(NUMBER TWO\)/);
 assert.match(Q.promptClause(commander), /PD = Prime Directive; SD = Security Directive; OD = Operating Directive; F = Finance/);
 assert.ok(Q.promptClause(commander).includes(DIRECTIVE_LANGUAGE));
 assert.doesNotMatch(Q.promptClause(commander), /Old commander directive/);
+const uiSource = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'app', 'stationui.js'), 'utf8');
+const config = uiSource.match(/function agConfig\(a\) \{[\s\S]*?\n  \}/);
+assert.ok(config);
+const renderConfig = new Function('CONFIG_FILES', 'CF_GROUPS', 'cfOpen', 'fileCard', 'modelCard',
+  'personaCard', 'agSkills', 'accessAnswerCard', 'agCommand', 'agDeleteRow', 'esc', 'agentPostureOf',
+  config[0] + '; return agConfig;')(
+  [{ key: 'purpose' }, { key: 'directive' }, { key: 'directiveDraft' }],
+  [{ id: 'purpose', label: 'Purpose' }, { id: 'instructions', label: 'Instructions' }],
+  new Map(), (a, f) => `[${f.key}]`, () => '', () => '', () => '', () => '', () => '', () => '', x => x, () => null);
+assert.match(renderConfig({ id: 'agent', docs: {} }), /\[directiveDraft\]/,
+  'an agent without a previous draft can stage an individual directive');
 
 async function main() {
   const roster = new Map([
@@ -49,7 +61,11 @@ async function main() {
   const registry = makeRegistry();
   makeCrewDirectiveTool({ roster }).register(registry);
   const station = { agents: { worker: { room: 'room' } }, rooms: { room: { objects: [{ objectType: 'computer' }] } } };
-  assert.ok(resolveTools('worker', station).tools.includes('crew.directive'));
+  const resolved = resolveTools('worker', station);
+  assert.ok(resolved.tools.includes('crew.directive'));
+  const restricted = enforceEnabledToolsets(resolved, registry, []);
+  const unattended = enforceRunAuthority(restricted, registry, makeRunAuthority({ surface: 'autonomous' }));
+  assert.ok(unattended.tools.includes('crew.directive'), 'unattended restricted runs can read saved directives');
   const request = async (agentId, target) => registry.dispatch(
     { id: 'call', name: 'crew.directive', args: { agentId: target } },
     { agentId, canUse: () => ({ ok: true }) }

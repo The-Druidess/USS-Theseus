@@ -11,7 +11,7 @@ the layout IS the org: rooms = capability scopes, placed props = real tool grant
 (**object = capability**), conveyor items = real work. The core product law is **truthful
 telemetry**: the UI never asserts anything the harness can't prove.
 
-- Thesis: beginner-friendly and power-user-complete — sandbox freedom, real work, Factorio-style pride loop. User-work quotas are off by default; limits are opt-in — with ONE shipped exception: a $25/day SOFT spend rail on metered runs (one-click RESUME, editable, 0 = off; `sidecar/budgetcaps.js`, DECISIONS 2026-09-17).
+- Thesis: beginner-friendly and power-user-complete — sandbox freedom, real work, Factorio-style pride loop. Current finance defaults are $1/run, $50/day, $500/week, and $1,000/month; the historical $25/day backstop is superseded by the Q ruling in `DECISIONS.md`. Budget changes remain proposals until Q confirms them from the paired identity in Slack `#mailpod`; validators can advise but cannot authorize. The deny-list migration remains staged; the legacy gate stays active until Q reviews the shadow period and explicitly approves the canary and ship-wide flip.
 - Lineage: UltronOS (banned from Claude API 2026-04-04) → "v7" fake sim → this real harness
   (reuses v7's canvas + U.bus). Rebranded Skynet→StarNet 2026-06-22; internal `skynet.*`
   keys are intentionally kept.
@@ -111,8 +111,9 @@ not the authority boundary.
    (frontend/backend), `starnet-verify` before claiming done, `starnet-merge-ritual` to
    integrate. They encode the locked judgment; they win over anything conflicting in older
    docs.
-3. **Gate:** `npm run test:fast` (509 manifest-owned steps as of 2026-08-03) green before merge. Sidecar/route
-   changes also owe the 56-suite `npm run test:http`. Live-app verification via
+3. **Gate:** `npm run test:fast` green before merge. Sidecar/route
+   changes also owe `npm run test:http`. The current suite manifests are `test/fast.list` and `test/http.list`;
+   counts in older reports are dated snapshots. Live-app verification via
    `node dev/seed.js --keep` (pre-onboarded workspace, no ceremony) + preview/CDP DOM
    round-trips (canvas screenshots time out — see MISTAKES.md).
 4. Read [DECISIONS.md](DECISIONS.md) (locked, don't re-litigate) and

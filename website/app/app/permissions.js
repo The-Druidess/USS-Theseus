@@ -55,8 +55,8 @@
   const BLURB = {
     never:   "Stays put. Never acts on its own — you drive everything.",
     suggest: "Lines up ideas while you're away; nothing happens until you approve it.",
-    draft:   "Acts on its own and leaves finished drafts on your desk — but never writes files, sends, or spends.",
-    full:    "Acts on its own AND writes real files into its workspace (once it has an INTEL CAB to write into) — everything it does is logged and reversible. It still can't send, publish, spend, or run commands."
+    draft:   "Acts on its own and leaves finished drafts on your desk — it can't publish or spend by itself. A public draft may be published only after Q approves the exact draft and destination, through an available authorized route.",
+    full:    "Acts on its own AND writes real files into its workspace (once it has an INTEL CAB to write into) — everything it does is logged and reversible. It still can't send, publish, spend, or run commands by itself. Publishing requires Q's approval of the exact draft and destination, plus an available authorized route."
   };
 
   function isLevel(x) { return LEVELS.indexOf(x) >= 0; }

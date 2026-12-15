@@ -550,7 +550,7 @@
         wire = { native: true, modelMax, think, numCtx: ollamaNative.pickNumCtx(need, { pinned: pinnedCtx, ceiling: ctxCeiling, modelMax, floor: ollamaWindow(nativeBase, req.model) }) };
       }
       let res;
-      try { res = await requestWithRetry(body, req.signal, provider.runtime.preStreamRetries(req, RETRY_DELAYS.length), requestHeaders(req), wire); }
+      try { res = await requestWithRetry(body, req.signal, provider.runtime.preStreamRetries(req, RETRY_DELAYS.length), requestHeaders(req), wire, !!req.financeQApproval); }
       catch (e) { if (isAbort(e, req.signal)) return; throw e; }
       // Native NDJSON is translated into the chat-completions chunk shape, so everything below parses one format.
       const translate = (wire && wire.native) ? ollamaNative.makeChunkTranslator() : null;
@@ -683,7 +683,7 @@
       }
     }
 
-    async function requestWithRetry(body, signal, maxRetries, wireHeaders, wire) {
+    async function requestWithRetry(body, signal, maxRetries, wireHeaders, wire, singleAttempt) {
       // maxRetries: the loop may LOWER this ladder (req.preStreamRetries = 0 once it owns the pacing — provider.js).
       // `waited` is the backoff actually spent; the exhaustion marker reports it so the loop counts it, not repeats it.
       const retries = (maxRetries == null) ? RETRY_DELAYS.length : maxRetries;
@@ -726,7 +726,7 @@
         }
         const upstreamError = await responseErrorDetail(res);
         let detail = upstreamError.detail;
-        if (native) {
+        if (native && !singleAttempt) {
           // No /api/chat behind this URL (a proxy that only forwards /v1): the /v1 wire, for the rest of this
           // instance. Ollama's own 404 for an unpulled model names the model and is a real error, not this.
           if (res.status === 404 && !/model\b[^]*\bnot found/i.test(String(detail))) { nativeWire = false; attempt--; continue; }
@@ -746,7 +746,7 @@
         // The endpoint NAMED the levels this model takes (or, for gpt-5.6 with tools on Chat Completions, that only
         // 'none' works): learn them for the model and resend a level it accepts. Checked BEFORE the generic drop
         // below, which would otherwise delete the param and silently run the model at its own default instead.
-        if (!healedEffort && (res.status === 400 || res.status === 422)) {
+        if (!singleAttempt && !healedEffort && (res.status === 400 || res.status === 422)) {
           const onlyNone = toolsForceNone(detail);
           const supported = onlyNone ? ['none'] : (body.reasoning_effort !== undefined ? supportedEffortsFrom(detail) : null);
           if (supported) {
@@ -759,7 +759,7 @@
         }
         // DeepSeek thinking mode refused a history without reasoning_content (a turn this process never saw, e.g.
         // after a restart): hand every assistant turn its field and resend, and remember the model thinks.
-        if (replayReasoning && !healedReasoning && res.status === 400 && /reasoning_content/i.test(detail) && /passed back/i.test(detail)) {
+        if (!singleAttempt && replayReasoning && !healedReasoning && res.status === 400 && /reasoning_content/i.test(detail) && /passed back/i.test(detail)) {
           healedReasoning = true;
           noteEmitter(baseUrl, body.model);
           body.messages = replayReasoningContent(body.messages, true, true);
@@ -768,7 +768,7 @@
         // Compatibility self-heal: providers behind the "OpenAI-compatible" label reject different optional
         // params. Strip the named param and retry immediately (remembered per model, so later turns in the
         // run never pay the extra round-trip). Does not consume a transient-retry attempt.
-        if (dropUnsupportedParam(body, res.status, detail)) { attempt--; continue; }
+        if (!singleAttempt && dropUnsupportedParam(body, res.status, detail)) { attempt--; continue; }
         // A vendor API rejecting a slash-prefixed id as an unknown/invalid model means a ROUTED-catalog id
         // (StarNet managed / OpenRouter, e.g. "openai/gpt-…") reached a direct vendor endpoint. Without this
         // line the user sees only the vendor's bare "invalid model ID" and has no path back (2026-08-25

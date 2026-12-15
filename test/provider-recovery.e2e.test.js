@@ -29,7 +29,7 @@ function startProvider() {
     const server = http.createServer((req, res) => {
       if (/\/models(?:\?|$)/.test(req.url || '')) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ data: [{ id: 'claude-test', context_window: 200000 }] }));
+        return res.end(JSON.stringify({ data: [{ id: 'claude-haiku-4-5', context_window: 200000 }] }));
       }
       let raw = '';
       req.on('data', d => { raw += d; });
@@ -105,14 +105,14 @@ async function eventsOf(response) {
       // unrelated background path can escape the fixture.
       OPENROUTER_KEY: '', OPENROUTER_API_KEY: '', ANTHROPIC_API_KEY: '',
       SKYNET_BUDGET_PER_RUN: '10', SKYNET_BUDGET_PER_AGENT: '0',
-      SKYNET_BUDGET_PER_DAY: '0.30', SKYNET_BUDGET_GLOBAL: '0',
+      SKYNET_BUDGET_PER_DAY: '2', SKYNET_BUDGET_GLOBAL: '0',
       SKYNET_EDGE_TTS: '0', STARNET_EDGE_TTS: '0'
     }
   });
   const ws = sidecar.workspace;
   const now = Date.now();
   fs.writeFileSync(path.join(ws, 'ledger.jsonl'), [
-    { runId: 'subscription', agentId: 'hero', usd: 0.42, tokens: 42000, model: 'grok-4', unmetered: true, ts: now },
+    { runId: 'subscription', agentId: 'hero', usd: 2.42, tokens: 42000, model: 'grok-4', unmetered: true, ts: now },
     { runId: 'metered', agentId: 'hero', usd: 0.10, tokens: 1000, model: 'paid/model', unmetered: false, ts: now }
   ].map(row => JSON.stringify(row)).join('\n') + '\n');
 
@@ -136,7 +136,7 @@ async function eventsOf(response) {
     for (let i = 0; i < 8; i++) history.push({ role: i % 2 ? 'assistant' : 'user', content: 'history turn ' + i + ' with enough content to fold' });
     history.push({ role: 'user', content: 'finish this after inspecting the station' });
     const request = {
-      provider: 'anthropic', model: 'claude-test', key: PRIMARY, keyPool: [BACKUP],
+      provider: 'anthropic', model: 'claude-haiku-4-5', key: PRIMARY, keyPool: [BACKUP],
       baseUrl: provider.baseUrl, internal: true, isTask: false, messages: history
     };
     const firstResponse = await api('POST', '/api/run', request);
@@ -162,7 +162,7 @@ async function eventsOf(response) {
     A.eq(secondWire[0].key, BACKUP, 'the next run started on the warm backup, not the cooling primary');
     A.eq(secondWire.filter(c => c.key === PRIMARY).length, 0, 'the cooled primary was not retried after backup success');
 
-    // The $0.42 unmetered row exceeds the $0.30 day cap. Both real runs completing proves it never blocked them.
+    // The $2.42 unmetered row exceeds the $2.00 day cap. Both real runs completing proves it never blocked them.
     A.ok(firstEvents.concat(secondEvents).every(e => !(e.name === 'agent.run.end' && e.payload && e.payload.reason === 'budget')),
       'subscription dollars did not trip the production day governor');
   } finally {

@@ -38,7 +38,7 @@ function startMockOpenRouter() {
     const server = http.createServer((req, res) => {
       if (req.url.indexOf('/models') >= 0) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ data: [{ id: 'test/model', context_length: 8000, pricing: { prompt: '0', completion: '0' }, supported_parameters: ['tools'] }] }));
+        res.end(JSON.stringify({ data: [{ id: 'test/model', context_length: 8000, pricing: { prompt: '0.0000001', completion: '0.0000002' }, supported_parameters: ['tools'] }] }));
         return;
       }
       if (req.url.indexOf('/chat/completions') >= 0) {
@@ -153,7 +153,7 @@ fs.renameSync = function(src,dst){
   if(fail){ fired=true; const e=new Error('INJECT_IMPLEMENT_'+process.env.STARNET_IMPL_FAULT.toUpperCase()); e.code='ENOSPC'; throw e; }
   return original(src,dst);
 };`;
-  const env = { SKYNET_WORKSPACES: ws, SKYNET_DEV: '1', SKYNET_OPENROUTER_BASE: mock.base,
+  const env = { SKYNET_WORKSPACES: ws, SKYNET_DEV: '1', SKYNET_OPENROUTER_BASE: mock.base, STARNET_OPENROUTER_BASE: mock.base,
     SKYNET_OPENROUTER_KEY: 'sk-or-v1-workshop-fake', SKYNET_DEFAULT_MODEL: 'test/model', STARNET_IMPL_FAULT: mode,
     NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(hook) };
   const live = await boot(9050 + (process.pid % 25) + seq * 30, env, 20);
@@ -191,7 +191,7 @@ fs.renameSync = function(src,dst){
 (async () => {
   const mock = await startMockOpenRouter();
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-workshop-impl-e2e-'));
-  const env = { SKYNET_WORKSPACES: ws, SKYNET_DEV: '1', SKYNET_OPENROUTER_BASE: mock.base, SKYNET_OPENROUTER_KEY: 'sk-or-v1-workshop-fake', SKYNET_DEFAULT_MODEL: 'test/model' };
+  const env = { SKYNET_WORKSPACES: ws, SKYNET_DEV: '1', SKYNET_OPENROUTER_BASE: mock.base, STARNET_OPENROUTER_BASE: mock.base, SKYNET_OPENROUTER_KEY: 'sk-or-v1-workshop-fake', SKYNET_DEFAULT_MODEL: 'test/model' };
   const firstBoot = await boot(8970 + (process.pid % 25), env, 20);
   const child = firstBoot.child;
   const B = 'http://' + HOST + ':' + firstBoot.port;
@@ -205,7 +205,9 @@ fs.renameSync = function(src,dst){
     await post('/api/workshop/queue', { agentId: 'builder', id: 'item-plan', title: 'Recent-work automation backlog' });
     const shiftEvents = await readNdjson(await post('/api/workshop/shift', { agentId: 'builder' }));
     const shiftRes = ((shiftEvents.find(e => e.name === 'workshop.shift.result') || {}).payload || {});
-    A.ok(shiftRes.fired === true && shiftRes.reason === 'built', 'the shift built the plan deliverable');
+    if (shiftRes.fired !== true || shiftRes.reason !== 'built') {
+      throw new Error('workshop shift did not build the plan: ' + JSON.stringify(shiftEvents));
+    }
     const planRun = shiftRes.runId;
     A.ok(fs.existsSync(path.join(ws, 'builder', 'workshop', planRun, 'automation-backlog.md')), 'the plan file exists in the jail');
 

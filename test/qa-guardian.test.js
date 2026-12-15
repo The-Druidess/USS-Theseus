@@ -10,9 +10,12 @@ const A = require('./_assert.js');
 const {
   makeGuardianCore, guardianFingerprint,
   parseGoldenReport, parseAuditReport, parseShootManifest, parseJourneysReport,
-  GUARDIAN_STEPS, isLockStale, guardianStepTimeoutMs,
+  GUARDIAN_STEPS, isLockStale, guardianStepTimeoutMs, selectGuardianSteps, guardianGateReceipt,
 } = require('../scripts/qa/guardian.mjs');
+const { checkGuardian } = require('../scripts/qa/ready.mjs');
 const { fingerprintOf } = require('../scripts/qa/ledger.mjs');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const clock = { now: () => 7000 };
 // an injected io whose report readers return whatever we hand them; evidencePath is identity.
@@ -26,6 +29,34 @@ function io(over) {
   }, over || {});
 }
 const step = (id) => GUARDIAN_STEPS.find(s => s.id === id);
+
+{
+  const manifest = fs.readFileSync(path.join(__dirname, 'http.list'), 'utf8').split(/\r?\n/);
+  A.ok(manifest.includes('test/e2e.run.test.js'), 'the Guardian HTTP gate includes the real-sidecar mocked-provider smoke');
+}
+
+{
+  const selected = selectGuardianSteps(true);
+  const core = makeGuardianCore({ io: io(), clock });
+  const summary = core.summarize([
+    ...selected.steps.map(s => ({ id: s.id, exitCode: 0 })),
+    ...selected.skipped,
+  ]);
+  A.eq(summary.skipped.join(','), GUARDIAN_STEPS.filter(s => s.visual).map(s => s.id).join(','),
+    'a skip-visual cycle records every skipped visual gate');
+  A.eq(checkGuardian({
+    stampIso: new Date(7000).toISOString(), trunkHead: 'abc', result: summary.verdict,
+    gatesRan: summary.ran, gatesSkipped: summary.skipped,
+  }, { nowMs: 7000, currentTrunk: 'abc', trunkDrift: 0 }).ok, false,
+  'a green partial Guardian cycle cannot satisfy readiness');
+  A.eq(selectGuardianSteps(false).skipped.length, 0, 'a full cycle records no skipped gates');
+  const gate = guardianGateReceipt({ id: 'http-e2e', exitCode: 0, startedAt: 6000, ts: 6500 });
+  A.eq(checkGuardian({
+    stampIso: new Date(7000).toISOString(), trunkHead: 'abc', result: 'green',
+    gatesRan: ['http-e2e'], gatesSkipped: [], gates: [gate],
+  }, { nowMs: 7000, currentTrunk: 'abc', trunkDrift: 0 }).ok, true,
+  'a fresh successful HTTP smoke receipt produced by Guardian satisfies its readiness check');
+}
 
 // The outer watchdog must not preempt either complete child gate.
 {

@@ -34,6 +34,7 @@ for (const lvl of P.LEVELS) ok(typeof P.describeLevel(lvl) === 'string' && P.des
 ok(/never/i.test(P.describeLevel('never')), "never's blurb says it never acts");
 ok(/write|files/i.test(P.describeLevel('full')), "full's blurb mentions writing files");
 ok(/can'?t|never/i.test(P.describeLevel('full')), "full's blurb still names the hard limits (can't send/spend/run)");
+ok(/Q's approval of the exact draft and destination/i.test(P.describeLevel('full')), "full's blurb makes publication Q-gated");
 
 // --- the curated catalog ---
 eq(P.grantableKeys(), ['cabinet:write'], 'the only grantable class is local file writes');

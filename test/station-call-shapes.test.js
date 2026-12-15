@@ -1,11 +1,9 @@
 /* node test/station-call-shapes.test.js — the call shapes a REAL model sends (self-driving real-model run, 2026-10-08).
-   Claude Haiku 4.5, asked "set a daily spending limit of $5", sent station.control {setting: "budget.set", limit: "5",
-   period: "daily"} and station.show {target: "settings-spending"}; both were turned away as invalid arguments and the run
-   ended by opening the window for the Commander to do it by hand. Pins:
+   Claude Haiku 4.5, asked to raise a daily spending limit. Budget increases now record a durable proposal with task,
+   reason, scope and amount; they do not change the cap until Q explicitly reviews it. Pins:
      • station.control / station.power read the action from action | setting | name (a KNOWN action only) and its args
        flat beside it when there is no `args` object — and the approval card reads the call the SAME way;
-     • an action with named fields (budget.set, limits.set) given none of them is REFUSED, never saved as an empty patch
-       that reads back as "done"; "5" / "$5" is saved as the number 5, and the card says $5;
+     • budget.set requires scope, amount, task and reason and creates a proposal, never a cap change;
      • a flat call keeps a field that is literally called `name` (agent.rename) as an arg;
      • an unknown or missing action is refused with the {action, args} shape and an example;
      • station.show takes the place from place | target | id | window, and still opens only catalog ids. */
@@ -31,26 +29,29 @@ const refused = r => /^REFUSED: /.test(r.content);
     const s = stubs(); const t = make(s);
     const r = await t.powerTool.run({ setting: 'budget.set', limit: '5', period: 'daily' });
     A.ok(refused(r), 'budget.set with none of its fields is refused');
-    A.ok(/perDay/.test(r.content) && /limit, period/.test(r.content), 'the refusal names the fields it takes and what it got');
+    A.ok(/scope, amountUsd, task, and reason/.test(r.content), 'the refusal names the required proposal fields');
     A.eq(s.routes.length, 0, 'nothing was saved');
   }
-  // ---- flat args under a `setting` key: the change lands, the card says the same thing ----
+  // ---- flat args under a `setting` key: a watched station.control call records a proposal ----
   {
     const s = stubs(); const t = make(s);
-    const call = { setting: 'budget.set', perDay: '$5' };
-    A.eq(cardFor(call), 'set your spending limits: perDay $5', 'the card reads the flat call (and "$5" as $5)');
-    const r = await t.powerTool.run(call);
-    A.ok(!refused(r), 'station.power {setting: "budget.set", perDay: "$5"} is done');
-    A.eq([s.routes[0].url, s.routes[0].body], ['/api/budget/caps', { perDay: 5 }], 'saved as the number 5 through the caps route');
+    const proposal = { scope: 'perDay', amountUsd: '$75', task: 'finish migration', reason: 'remaining provider calls' };
+    const call = { setting: 'budget.set', ...proposal };
+    A.eq(cardFor(call), 'propose a perDay cap of $75 for finish migration for Q to approve or deny', 'the card says proposal, not applied change');
+    const r = await t.controlTool.run(call);
+    A.ok(!refused(r), 'station.control records the proposal');
+    A.eq([s.routes[0].url, s.routes[0].body], ['/api/budget/request', { scope: 'perDay', amountUsd: 75, task: 'finish migration', reason: 'remaining provider calls' }], 'proposal includes the amount, task and reason');
+    A.ok(refused(await t.powerTool.run(call)), 'budget proposal is not a station.power escalation');
   }
   // ---- the canonical shape still works, and still needs station.power ----
   {
     const s = stubs(); const t = make(s);
-    const r = await t.controlTool.run({ action: 'budget.set', args: { perDay: 5 } });
-    A.ok(refused(r) && /station\.power/.test(r.content), 'station.control still sends a cap change to station.power');
-    const r2 = await t.powerTool.run({ action: 'budget.set', args: { perDay: 5 } });
-    A.ok(!refused(r2), 'station.power {action, args} is done');
-    A.eq(s.routes.map(x => x.body), [{ perDay: 5 }], 'only the power call saved');
+    const proposal = { scope: 'perDay', amountUsd: 75, task: 'finish migration', reason: 'remaining provider calls' };
+    const r = await t.controlTool.run({ action: 'budget.set', args: proposal });
+    A.ok(!refused(r), 'station.control can create a proposal in a watched session');
+    const r2 = await t.powerTool.run({ action: 'budget.set', args: proposal });
+    A.ok(refused(r2) && /does not widen access/.test(r2.content), 'station.power cannot apply a budget proposal');
+    A.eq(s.routes.map(x => x.body), [proposal], 'only the control call created a proposal');
   }
   // ---- a flat call keeps a field called `name` as an arg ----
   {
@@ -64,8 +65,9 @@ const refused = r => /^REFUSED: /.test(r.content);
   // ---- `setting` / `name` only count when they ARE an action ----
   {
     const s = stubs(); const t = make(s);
-    const r = await t.controlTool.run({ setting: 'daily budget', perDay: 5 });
-    A.ok(refused(r) && /no action was named/.test(r.content) && /\{"action": "budget\.set", "args": \{"perDay": 5\}\}/.test(r.content),
+    const proposal = { scope: 'perDay', amountUsd: 75, task: 'finish migration', reason: 'remaining provider calls' };
+    const r = await t.controlTool.run({ setting: 'daily budget', ...proposal });
+    A.ok(refused(r) && /no action was named/.test(r.content) && /\{"action": "budget\.set", "args":/.test(r.content),
       'a non-action `setting` is refused with the {action, args} shape and an example');
     A.eq(cardFor({ setting: 'daily budget' }), 'make an unknown station change (it will be refused, and nothing will change)', 'and its card says so');
     const r2 = await t.controlTool.run({ action: 'budget.raise', args: {} });
@@ -74,11 +76,11 @@ const refused = r => /^REFUSED: /.test(r.content);
   // ---- args serialised as a JSON string (the second real-model run sent args: "{\"perDay\": 5}") ----
   {
     const s = stubs(); const t = make(s);
-    const call = { action: 'budget.set', args: '{"perDay": 5}' };
-    A.eq(cardFor(call), 'set your spending limits: perDay $5', 'the card reads stringified args');
-    const r = await t.powerTool.run(call);
-    A.ok(!refused(r) && s.routes.length === 1 && s.routes[0].body.perDay === 5, 'stringified args are parsed and saved');
-    const bad = await t.powerTool.run({ action: 'budget.set', args: 'perDay five' });
+    const call = { action: 'budget.set', args: '{"scope":"perDay","amountUsd":"$75","task":"finish migration","reason":"remaining provider calls"}' };
+    A.ok(/propose a perDay cap of \$75/.test(cardFor(call)), 'the card reads stringified proposal args');
+    const r = await t.controlTool.run(call);
+    A.ok(!refused(r) && s.routes.length === 1 && s.routes[0].body.amountUsd === 75, 'stringified args create a proposal');
+    const bad = await t.controlTool.run({ action: 'budget.set', args: 'perDay five' });
     A.ok(refused(bad) && s.routes.length === 1, 'args that are not a JSON object are refused (no fields), nothing saved');
   }
   // ---- reading a section says what changes it ----
@@ -86,8 +88,8 @@ const refused = r => /^REFUSED: /.test(r.content);
     const s = stubs(); s.route = async (method, url) => ({ status: 200, json: { caps: { perDay: 0 }, unsettled: [] } });
     const t = makeStationControlTools({ station: s.station, route: s.route, surface: 'interactive' });
     const j = JSON.parse((await t.settingsTool.run({ section: 'spending' })).content);
-    A.ok(Array.isArray(j.toChange) && j.toChange.some(x => /^station\.power \{"action": "budget\.set", "args": \{perRun\?/.test(x)),
-      'spending carries toChange: station.power budget.set with what it takes');
+    A.ok(Array.isArray(j.toChange) && j.toChange.some(x => /^station\.control \{"action": "budget\.set", "args": \{scope/.test(x)),
+      'spending carries toChange: station.control budget proposal with required fields');
     A.ok(j.toChange.some(x => /^station\.control \{"action": "fallback\.set"/.test(x)), 'and station.control fallback.set');
     A.ok(j.toChange.some(x => /settled by the Commander alone/.test(x)), 'and that an unsettled run is the Commander\'s');
     const keys = Object.keys(j); A.eq(keys[keys.length - 1], 'toChange', 'toChange comes last (a clipped answer loses the hint first)');

@@ -182,6 +182,7 @@
       "usd"
     ],
     "properties": [
+      "agentId",
       "cap",
       "scope",
       "usd"

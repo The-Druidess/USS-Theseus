@@ -103,7 +103,9 @@ for(const P of [legacySprites,remasterContext.module.exports])for(const item of 
     if(item.id==='cozy') {
       assert.equal(s.belts().length,6,'cozy: both conveyor runs are installed');
       const lim=s.props().find(p=>p.t==='intake').limits;
-      assert.deepEqual([lim.maxUsdPerDay,lim.maxUsdPerMessage],[5,1],'cozy: the front desk carries its $5-a-day cap');
+      assert.equal(lim,undefined,'cozy: the existing front desk has no line-level spending cap');
+      assert.equal(s.rooms().filter(r=>r.kind==='factory').length,1,'cozy: the workflow uses only its existing factory room');
+      assert.match(s.props().find(p=>p.t==='bay').brief,/estimated costs[\s\S]*Q approves that exact draft and destination/,'cozy: the assistant reports costs and holds publication for Q approval');
       assert.equal(Object.keys(pipeline.liveTiles(plan)).length,6,'cozy: both runs energized');
     }
   }

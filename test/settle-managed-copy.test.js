@@ -20,7 +20,8 @@ const harness = (status) => {
   return { node, posts };
 };
 (async () => {
-  const base = { caps: { perRun: 0, perAgent: 0, perDay: 25, global: 0 }, saved: {}, envDefaults: { perRun: 0, perAgent: 0, perDay: 25, global: 0 }, spentToday: null, lifetime: null, runs: 0 };
+  const defaults = { perRun: 1, perAgent: 0, perDay: 50, perWeek: 500, perMonth: 1000, global: 0 };
+  const base = { caps: defaults, saved: {}, envDefaults: defaults, spentToday: null, lifetime: null, runs: 0 };
   const st = { ...base, accounting: { complete: false, durable: true, readError: 'UNSETTLED_SPEND', writeError: null, unsettledRuns: 2 }, atLeast: { today: 1, lifetime: 2, runs: 3 },
     unsettled: [
       { runId: 'm1', agentId: 'agent', ts: Date.now(), title: 'Write the brief', provider: 'starnet', model: 'anthropic/claude-sonnet-5.5', managed: true, runCapUsd: 2 },
