@@ -37,6 +37,16 @@ for (const [scope, cap, want] of [
   A.ok(line.endsWith(DOOR), scope + ' stop names SETTINGS › SPENDING LIMITS: ' + line);
   A.ok(!/MISSION CONTROL|→ BUDGET/.test(line), scope + ' stop never names MISSION CONTROL → BUDGET');
 }
+A.eq(
+  budgetStopLine('run', 5, false, true),
+  'the lead and its workers reached their shared $5 per-run spend cap — raise it in SETTINGS › SPENDING LIMITS',
+  'a shared tree cap is distinguished from a single-run cap'
+);
+A.eq(
+  budgetStopLine('run', 79.24, true, true),
+  'the lead and its workers used the $79.24 left on your StarNet balance — add credits under SETTINGS → AI & MODELS to keep going',
+  'a shared tree cap clamped to the balance opens the top-up path'
+);
 // Exercise the actual floor listener without starting the browser.
 {
   const world = read('frontend/app/world.js');
@@ -102,8 +112,8 @@ for (const [scope, cap, want] of [
   } finally { globalThis.StationUI = prevUI; }
   // the flag rides from the stream to the stop line and the door
   const harness = read('frontend/app/harness.js');
-  A.ok(/budgetCapIsBalance = payload\.budgetCapIsBalance === true;/.test(harness) && /budgetScope, budgetCapUsd, budgetCapIsBalance \};\r?\n    return \{ text: full,[^\n]*budgetCapIsBalance \};/.test(harness), 'Harness.chat latches the lead end\'s budgetCapIsBalance and returns it');
-  A.ok(/budgetStopLine\(budgetScope, budgetCapUsd, budgetCapIsBalance\)/.test(chat) && /offerBudgetDoor\(budgetCapIsBalance\)/.test(chat), 'COMMS passes it to the stop line and the door');
+  A.ok(/budgetAggregate = payload\.budgetAggregate === true;/.test(harness) && /budgetScope, budgetCapUsd, budgetAggregate, budgetCapIsBalance \};\r?\n    return \{ text: full,[^\n]*budgetAggregate, budgetCapIsBalance \};/.test(harness), 'Harness.chat latches and returns the aggregate-budget flag');
+  A.ok(/budgetStopLine\(budgetScope, budgetCapUsd, budgetCapIsBalance, budgetAggregate\)/.test(chat) && /offerBudgetDoor\(budgetCapIsBalance\)/.test(chat), 'COMMS passes aggregate and balance stop data to the stop line and door');
   // the sidecar owns the fact: admission's clamp sets it, the lead's own per-run stop at that ceiling carries it
   const idx = read('sidecar/index.js');
   A.ok(/const chosenCapUsd = \(runCapUsd > 0 && isFinite\(runCapUsd\)\) \? runCapUsd : 0;[^\n]*\n    runCapUsd = budgetCaps\.managedRunCapUsd\([^\n]*\);\n(?:    \/\/[^\n]*\n)*    runCapIsBalance = budgetCaps\.managedCapIsBalance\(chosenCapUsd, runCapUsd, avail\);/.test(idx),
@@ -121,8 +131,8 @@ for (const [scope, cap, want] of [
   A.eq(isBal(0, D), true, 'no PER RUN, a wallet exactly at the default: raising PER RUN cannot help — the balance is the ceiling');
   A.eq(isBal(0, 79), false, 'no PER RUN, a big wallet: the managed default is the ceiling, not the balance');
   A.eq([bc.managedCapIsBalance(0, 0, 0), bc.managedCapIsBalance(5, 5, NaN), bc.managedCapIsBalance(5, 5, null)], [false, false, false], 'an empty or unknown wallet never marks a balance stop');
-  A.ok(/if \(runCapIsBalance && name === 'agent\.run\.end' && payload && payload\.runId === runId && payload\.reason === 'budget' && payload\.budgetScope === 'run'\n\s+&& typeof payload\.budgetCapUsd === 'number' && Math\.abs\(payload\.budgetCapUsd - runCapUsd\) < 1e-9\) payload = Object\.assign\(\{\}, payload, \{ budgetCapIsBalance: true \}\);/.test(idx),
-    A.ok(/if \(runCapIsBalance && name === 'agent\.run\.end' && payload && payload\.runId === runId && payload\.reason === 'budget' && payload\.budgetScope === 'run'\r?\n\s+&& typeof payload\.budgetCapUsd === 'number' && Math\.abs\(payload\.budgetCapUsd - runCapUsd\) < 1e-9\) payload = Object\.assign\(\{\}, payload, \{ budgetCapIsBalance: true \}\);/.test(idx),
+  A.ok(/if \(runCapIsBalance && name === 'agent\.run\.end' && payload && payload\.runId === runId && payload\.reason === 'budget' && payload\.budgetScope === 'run' && payload\.budgetAggregate !== true\n\s+&& typeof payload\.budgetCapUsd === 'number' && Math\.abs\(payload\.budgetCapUsd - runCapUsd\) < 1e-9\) payload = Object\.assign\(\{\}, payload, \{ budgetCapIsBalance: true \}\);/.test(idx),
+    A.ok(/if \(runCapIsBalance && name === 'agent\.run\.end' && payload && payload\.runId === runId && payload\.reason === 'budget' && payload\.budgetScope === 'run' && payload\.budgetAggregate !== true\r?\n\s+&& typeof payload\.budgetCapUsd === 'number' && Math\.abs\(payload\.budgetCapUsd - runCapUsd\) < 1e-9\) payload = Object\.assign\(\{\}, payload, \{ budgetCapIsBalance: true \}\);/.test(idx),
     'loopEmit stamps budgetCapIsBalance only on the run\'s own per-run stop at that exact ceiling'));
 }
 
@@ -147,6 +157,8 @@ for (const [scope, cap, want] of [
   A.eq(bal, '\n\n(used the $10 left on your StarNet balance — add credits in the app under SETTINGS → AI & MODELS.)', 'a channel balance stop names the balance and the top-up door');
   const run = endNote('budget', { budgetScope: 'run', budgetCapUsd: 5 });
   A.ok(/hit the \$5 per-run spend cap — raise it in the app under SETTINGS › SPENDING LIMITS\.\)$/.test(run), 'a channel per-run stop says raise it, under SPENDING LIMITS: ' + run);
+  A.ok(/lead and its workers reached their shared \$5 per-run spend cap/.test(endNote('budget', { budgetScope: 'run', budgetCapUsd: 5, budgetAggregate: true })), 'a channel tree stop identifies the shared lead-worker cap');
+  A.ok(/lead and its workers used the \$10 left on the StarNet balance/.test(endNote('budget', { budgetScope: 'run', budgetCapUsd: 10, budgetCapIsBalance: true, budgetAggregate: true })), 'a channel tree balance stop uses the top-up wording');
   const day = endNote('budget', { budgetScope: 'day', budgetCapUsd: 25 });
   A.ok(/hit the \$25 daily spend cap — raise or remove it in the app under SETTINGS › SPENDING LIMITS\.\)$/.test(day), 'a channel day stop names SPENDING LIMITS: ' + day);
   for (const [scope, label] of [['week', 'weekly'], ['month', 'monthly']]) {
@@ -162,6 +174,8 @@ for (const [scope, cap, want] of [
   A.ok(/SETTINGS › SPENDING LIMITS/.test(note) && !/MISSION CONTROL/.test(note), 'an ACP budget stop names SPENDING LIMITS: ' + note);
   const bal = endNote('budget', true);
   A.ok(/StarNet balance/.test(bal) && /SETTINGS → AI & MODELS/.test(bal) && !/raise/.test(bal), 'an ACP balance stop names the balance and the top-up door: ' + bal);
+  A.ok(/lead and its workers reached their shared spend cap/.test(endNote('budget', false, true)), 'an ACP editor identifies the shared lead-worker cap');
+  A.ok(/lead and its workers reached their shared spend cap/.test(endNote('budget', false, true)), 'an ACP editor identifies the shared lead-worker cap');
 }
 // ACP: only the lead's own end decides (a delegated worker's run.end rides the same stream)
 async function acpLeadOnly() {

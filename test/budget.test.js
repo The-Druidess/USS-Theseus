@@ -82,6 +82,35 @@ function collector() { const evs = []; return { emit: (name, payload) => evs.pus
   A.eq(b.check('r2', 'b', 5, 0, null), null, 'after run1 clears, run2 alone is back under the pool');
 }
 
+// ---- delegated work shares the lead's per-run ceiling, including completed and background workers ----
+{
+  const b = makeBudget({ caps: {}, ledger: fakeLedger(0, 0), clock: { now: () => 0 } });
+  A.eq(b.startTreeRun('lead', 'lead', 1, true), true, 'the lead starts a $1 shared run tree clamped to the balance');
+  A.eq(b.registerTreeRun('lead', 'worker-a'), true, 'a delegated worker joins the lead tree');
+  A.eq(b.checkTreeRun('lead', 'lead', 0.4), null, 'lead spend is below the shared cap');
+  A.eq(b.checkTreeRun('lead', 'worker-a', 0.3), null, 'lead plus worker spend is below the shared cap');
+  A.eq(b.finishTreeRun('lead', 'worker-a', 0.3, false), true, 'a completed worker remains counted until the lead finishes');
+  A.eq(b.registerTreeRun('lead', 'worker-b'), true, 'a background worker joins before the lead finishes');
+  A.eq(b.checkTreeRun('lead', 'worker-b', 0.2), null, 'completed and live worker spend share the same cap');
+  const over = b.checkTreeRun('lead', 'worker-b', 0.3);
+  A.eq(over && over.aggregate, true, 'the total tree spend blocks at the aggregate cap');
+  A.eq(over && over.scope, 'run', 'the aggregate tree cap is classified as a run ceiling');
+  A.eq(over && over.cap, 1, 'the aggregate stop reports the lead cap');
+  A.eq(over && over.capIsBalance, true, 'the aggregate stop preserves the lead balance classification');
+  A.eq(b.finishTreeRun('lead', 'lead', 0.4, true), true, 'the lead can finish while a background worker remains');
+  A.eq(b.checkTreeRun('lead', 'worker-b', 0.3).aggregate, true, 'the shared cap remains active for an outstanding worker');
+  A.eq(b.finishTreeRun('lead', 'worker-b', 0.3, false), true, 'the final worker closes the completed tree');
+  A.eq(b.checkTreeRun('lead', 'worker-b', 0.3).code, 'aggregate_budget_unavailable', 'closed trees cannot admit further work');
+}
+
+{
+  const b = makeBudget({ caps: {}, ledger: fakeLedger(0, 0), clock: { now: () => 0 } });
+  b.startTreeRun('lead', 'lead', 1);
+  b.registerTreeRun('lead', 'worker');
+  A.eq(b.finishTreeRun('lead', 'worker', null, false), true, 'a worker with unknown final spend is retired but marked unknown');
+  A.eq(b.checkTreeRun('lead', 'lead', 0).code, 'aggregate_budget_unavailable', 'unknown worker spend blocks further lead dispatch');
+}
+
 // ---- the ledger's PERSISTED spend counts toward the pool (survives restarts) ----
 {
   const b = makeBudget({ caps: { global: 10 }, ledger: fakeLedger(0, 8), clock: { now: () => 0 } });

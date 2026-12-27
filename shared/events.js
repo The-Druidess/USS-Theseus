@@ -67,7 +67,10 @@
       // $ cap at the moment it fired — so the frontend can say "hit the $3 per-run spend cap → BUDGET settings"
       // instead of an unexplained stop. Present ONLY when reason === 'budget'; old payloads stay valid.
       budgetScope: { enum: ['run', 'agent', 'day', 'week', 'month', 'global'] },
-      budgetCapUsd: num
+      budgetCapUsd: num,
+      budgetCapIsBalance: bool,
+      // ADDITIVE: the run ceiling was shared with its delegated workers, not only this one run.
+      budgetAggregate: bool
     }),
     'agent.run.error': obj(['agentId', 'runId', 'message', 'transient'], {
       agentId: str, runId: str, message: str, transient: bool

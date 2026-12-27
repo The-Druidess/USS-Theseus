@@ -68,6 +68,7 @@
     const live = new Map();          // runId -> $ spent so far this run (in-flight, not yet in the ledger)
     const liveAgentOf = new Map();   // runId -> agentId, so per-agent live spend can be summed (the 'agent' scope)
     const paidReservations = new Map(); // reservationId -> bounded paid-call charge held until dispatch settles
+    const runTrees = new Map();       // lead runId -> live/completed lead + delegated-worker spend
     const emitted = new Set();       // `${runId}:${scope}:${level}` already announced — de-dup PER RUN so each run's
                                      // own bus sees the crossing that affects it (cleared per run in clearLive).
 
@@ -105,6 +106,45 @@
       live.delete(rk);
       liveAgentOf.delete(rk);
       for (const k of emitted) if (k.indexOf(rk + ':') === 0) emitted.delete(k);   // forget this run's announced crossings
+    }
+
+    function startTreeRun(treeId, runId, capUsd, capIsBalance) {
+      const tree = String(treeId || ''), run = String(runId || '');
+      if (!tree || tree !== run || typeof capUsd !== 'number' || Number.isNaN(capUsd) || capUsd < 0 || runTrees.has(tree)) return false;
+      runTrees.set(tree, { capUsd, capIsBalance: capIsBalance === true, rootFinished: false, runs: new Map([[run, { usd: 0, active: true, unknown: false }]]) });
+      return true;
+    }
+    function registerTreeRun(treeId, runId) {
+      const tree = runTrees.get(String(treeId || ''));
+      const run = String(runId || '');
+      if (!tree || !run || tree.runs.has(run) || tree.rootFinished) return false;
+      tree.runs.set(run, { usd: 0, active: true, unknown: false });
+      return true;
+    }
+    function checkTreeRun(treeId, runId, spentUsd) {
+      const tree = runTrees.get(String(treeId || ''));
+      const run = tree && tree.runs.get(String(runId || ''));
+      if (!tree || !run || !run.active) return { unknown: true, code: 'aggregate_budget_unavailable' };
+      for (const member of tree.runs.values()) {
+        if (member.unknown) return { unknown: true, code: 'aggregate_budget_unavailable' };
+      }
+      run.usd = num(spentUsd);
+      let usd = 0;
+      for (const member of tree.runs.values()) usd += num(member.usd);
+      return usd >= tree.capUsd
+        ? { scope: 'run', usd, cap: tree.capUsd, aggregate: true, capIsBalance: tree.capIsBalance } : null;
+    }
+    function finishTreeRun(treeId, runId, spentUsd, isRoot) {
+      const id = String(treeId || ''), tree = runTrees.get(id);
+      const run = tree && tree.runs.get(String(runId || ''));
+      if (!tree || !run || !run.active) return false;
+      run.unknown = typeof spentUsd !== 'number' || !isFinite(spentUsd) || spentUsd < 0;
+      run.usd = run.unknown ? 0 : spentUsd;
+      run.active = false;
+      if (isRoot === true) tree.rootFinished = true;
+      // A background worker may outlive its lead; keep the shared ceiling until both the lead and every worker finish.
+      if (tree.rootFinished && Array.from(tree.runs.values()).every(member => !member.active)) runTrees.delete(id);
+      return true;
     }
 
     // cross-run $ for each governed scope. liveTotal already includes the calling run (noteLive ran first),
@@ -261,6 +301,7 @@
 
     return {
       check, resume, noteLive, clearLive, setCaps, status, remainingPaidUsd, reservePaidCall,
+      startTreeRun, registerTreeRun, checkTreeRun, finishTreeRun,
       caps() { return Object.assign({}, baseCaps); }
     };
   }

@@ -59,6 +59,8 @@ function withPaidCallApproval(provider, options) {
   const o = options || {};
   const initialProvider = typeof provider === 'function' ? provider() : provider;
   return Object.assign({}, initialProvider, {
+    usesDurablePaidCallReceipts: () => !!((!o.shouldEnforce || o.shouldEnforce())
+      && !(o.isUnmetered && o.isUnmetered())),
     stream: request => (async function* () {
       const activeProvider = typeof provider === 'function' ? provider() : provider;
       if ((o.shouldEnforce && !o.shouldEnforce()) || (o.isUnmetered && o.isUnmetered())) {
@@ -123,6 +125,11 @@ function withPaidCallApproval(provider, options) {
       }
     })()
   });
+}
+
+function usesDurablePaidCallReceipts(provider) {
+  return !!(provider && typeof provider.usesDurablePaidCallReceipts === 'function'
+    && provider.usesDurablePaidCallReceipts());
 }
 
 function makePaidCallApproval({ requestApproval, newId }) {
@@ -198,4 +205,4 @@ function makePaidCallApproval({ requestApproval, newId }) {
   return { authorize };
 }
 
-module.exports = { conservativeCatalogChargeBound, withPaidCallApproval, makePaidCallApproval };
+module.exports = { conservativeCatalogChargeBound, withPaidCallApproval, usesDurablePaidCallReceipts, makePaidCallApproval };

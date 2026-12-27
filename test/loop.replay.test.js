@@ -260,6 +260,21 @@ function chatFixture() {
     A.eq(provider.callCount(), 0, scope + ' cap stops the paid call');
   }
 
+  {
+    const { seq, emit } = setup();
+    const provider = makeReplayProvider(chatFixture());
+    const res = await runAgentLoop({
+      messages: [{ role: 'user', content: 'hi' }], provider, emit,
+      cost: makeCostEngine({ priceOf: provider.priceOf }), model: 'replay/model', agentId: 'lead', runId: 'tree-lead',
+      budget: { check: () => ({ scope: 'run', usd: 1, cap: 1, aggregate: true, capIsBalance: true }) }
+    });
+    const endEv = seq.find(e => e.name === 'agent.run.end');
+    A.eq(endEv.payload.budgetAggregate, true, 'a shared lead-worker ceiling is identified in the terminal event');
+    A.eq(endEv.payload.budgetCapIsBalance, true, 'a shared ceiling clamped to the wallet preserves the balance stop');
+    A.eq(res.budgetAggregate, true, 'the shared ceiling is identified in the loop result');
+    A.eq(provider.callCount(), 0, 'the lead does not dispatch after the shared tree cap is reached');
+  }
+
   // ---- per-RUN hard ceiling: maxCostUsd 0 blocks before any paid call, named as scope 'run' ----
   {
     const { seq, emit } = setup();
@@ -579,6 +594,7 @@ function chatFixture() {
     const provider = makeReplayProvider(chatFixture());
     const rawStream = provider.stream;
     let released = 0, authorized = 0, requestSeen = null;
+    const paidLifecycle = [];
     provider.stream = async function* (request) {
       requestSeen = request;
       yield* rawStream.call(provider, request);
@@ -586,6 +602,10 @@ function chatFixture() {
     const res = await runAgentLoop({
       messages: [{ role: 'user', content: 'hi' }], provider, emit,
       cost: makeCostEngine({ priceOf: provider.priceOf }), model: 'replay/model', agentId: 'a', runId: 'paid-run',
+      paidCallCost: () => ({ reconcile: () => ({ usd: 0.01, tokensIn: 2, tokensOut: 1, providerCost: true }) }),
+      onPaidCallDispatch: () => { paidLifecycle.push('dispatch'); return { id: 'paid-receipt' }; },
+      onPaidCallUncertain: () => paidLifecycle.push('uncertain'),
+      onPaidCallReconciled: () => paidLifecycle.push('settled'),
       authorizePaidCall: async () => {
         authorized++;
         return {
@@ -603,7 +623,55 @@ function chatFixture() {
     A.eq(requestSeen.financeQApproval.valid, true, 'the one-use Q decision is carried into provider admission');
     A.eq(requestSeen.financeQApproval.requestId, 'approved-once', 'the provider request carries its approval identity');
     A.eq(requestSeen.preStreamRetries, 0, 'a one-use approval cannot authorize an adapter retry');
+    A.eq(paidLifecycle.join(','), 'dispatch,settled', 'paid usage is durably dispatched and settled around the provider stream');
     A.eq(seq.filter(event => event.name === 'agent.run.error').length, 0, 'successful approval emits no run error');
+  }
+  {
+    const { emit } = setup();
+    const registry = makeRegistry();
+    registry.register({ name: 'fs_write', schema: WRITE_SCHEMA, run: async () => 'saved' });
+    const provider = makeReplayProvider({ turns: [
+      [
+        { type: 'tool_start', index: 0, id: 'paid-tool', name: 'fs_write' },
+        { type: 'tool_args', index: 0, chunk: '{"path":"a.md","content":"x"}' },
+        { type: 'usage', usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+        { type: 'done', finishReason: 'tool_calls' }
+      ],
+      [
+        { type: 'text', delta: 'done' },
+        { type: 'usage', usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+        { type: 'done', finishReason: 'stop' }
+      ]
+    ] });
+    const spendChecks = [], authorizationSpend = [], releasesAtAuthorization = [];
+    let released = 0;
+    const cost = {
+      estimate: () => ({ usd: 0.1 }),
+      reconcile: () => ({ usd: 0.1, tokensIn: 10, tokensOut: 5, providerCost: true })
+    };
+    const result = await runAgentLoop({
+      messages: [{ role: 'user', content: 'write a file' }], provider, emit, cost,
+      model: 'replay/model', agentId: 'a', runId: 'paid-budget',
+      tools: [], dispatch: (call, ctx) => registry.dispatch(call, ctx), capCtx: openCtx(),
+      budget: { check: spent => { spendChecks.push(spent); return null; } },
+      paidCallCost: () => cost,
+      onPaidCallDispatch: () => ({ id: 'paid-budget-receipt' }),
+      onPaidCallUncertain() {},
+      onPaidCallReconciled() {},
+      authorizePaidCall: async ({ spentUsd }) => {
+        authorizationSpend.push(spentUsd);
+        releasesAtAuthorization.push(released);
+        return {
+          chargeBound: { verified: true, usd: 0.1 }, capRemainingUsd: 1,
+          isValid: () => true, release() { released++; }
+        };
+      }
+    });
+    A.eq(result.reason, 'done', 'paid tool turn completes');
+    A.eq(spendChecks, [0, 0, 0.1, 0.1], 'cross-run budget adapter receives full spend for its own ledger offset');
+    A.eq(authorizationSpend, [0, 0.1], 'subsequent paid-call authorization retains full per-run spend');
+    A.eq(releasesAtAuthorization, [0, 1], 'the previous reservation is released before authorizing the next paid call');
+    A.eq(released, 2, 'each paid-call reservation is released after its own settlement');
   }
   {
     const { seq, emit } = setup();
@@ -635,13 +703,17 @@ function chatFixture() {
     const res = await runAgentLoop({
       messages: [{ role: 'user', content: 'hi' }], provider, emit, cost,
       model: 'replay/model', runId: 'approved-then-blocked',
+      paidCallCost: () => ({ reconcile: () => ({ usd: 1, tokensIn: 100, tokensOut: 10, providerCost: false }) }),
+      onPaidCallDispatch: () => ({ id: 'partial-receipt' }),
+      onPaidCallUncertain: () => order.push('uncertain'),
+      onPaidCallReconciled() {},
       authorizePaidCall: async () => ({
         chargeBound: { verified: true, usd: 1 }, capRemainingUsd: 2,
         isValid: () => true, release() { order.push('release'); }
       })
     });
     A.eq(res.failureCode, 'paid_call_blocked', 'a provider-side approval block ends the run explicitly');
-    A.eq(order.join(','), 'reconcile,release', 'observed usage is reconciled before the reservation is released on a blocked stream');
+    A.eq(order.join(','), 'uncertain,release,reconcile', 'uncertainty is persisted before releasing the reservation and loop-level usage accounting');
   }
 
   A.report('loop.replay.test');

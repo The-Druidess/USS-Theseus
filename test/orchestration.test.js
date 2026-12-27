@@ -12,6 +12,7 @@ const { makeOrchestrationTools } = require('../sidecar/tools/builtin/orchestrati
 const { makeSubagentManager } = require('../sidecar/subagents.js');
 const { makeRegistry } = require('../sidecar/tools/registry.js');
 const { makeCapCtx } = require('../sidecar/capability/capGate.js');
+const { makeBudget } = require('../sidecar/budget.js');
 
 // a fake run host that records every child runOnce call and returns a configurable result.
 function fakeRunOnce(impl) {
@@ -27,16 +28,27 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // ---- sequential dispatch to two workers: identity, signal, cost cap, aggregated result ----
 {
-  const ro = fakeRunOnce();
+  const sharedBudget = makeBudget({ caps: {}, clock: { now: () => 0 } });
+  sharedBudget.startTreeRun('lead-run', 'lead-run', 1);
+  const treeChecks = [];
+  const ro = fakeRunOnce(o => {
+    const check = sharedBudget.checkTreeRun(o.parentRunId, o.runId, 0.6);
+    treeChecks.push(check);
+    return { reason: check ? 'budget' : 'done', messages: [{ role: 'assistant', content: 'out:' + o.agentId }], usd: 0.6 };
+  });
   const roster = new Map([
     ['researcher', { system: 'R-SYS', name: 'RESEARCHER', model: 'm1' }],
     ['analyst', { system: 'A-SYS', name: 'ANALYST', model: null }]
   ]);
-  const { dispatchTool } = makeOrchestrationTools({ runOnce: ro, roster: () => roster, key: 'k', model: 'lead-model', perWorker: 1, newId: counter() });
+  const { dispatchTool } = makeOrchestrationTools({
+    runOnce: ro, roster: () => roster, key: 'k', model: 'lead-model', perWorker: 1, newId: counter(),
+    registerTreeRun: (treeId, runId) => sharedBudget.registerTreeRun(treeId, runId),
+    finishTreeRun: (treeId, runId, usd) => sharedBudget.finishTreeRun(treeId, runId, usd, false)
+  });
   const signal = { aborted: false };
   const emitted = [];
   const leadBroker = { _isLeadConsent: true };   // stand-in for the lead's consent broker (ctx.consent)
-  const ctx = { agentId: 'agent', projectRoot: '/selected/project', projectCwd: '/selected/project/package', signal, emit: (name, p) => emitted.push({ name, p }), consent: leadBroker };
+  const ctx = { agentId: 'agent', runId: 'lead-run', projectRoot: '/selected/project', projectCwd: '/selected/project/package', signal, emit: (name, p) => emitted.push({ name, p }), consent: leadBroker };
   const out = await dispatchTool.run({ workers: [{ agentId: 'researcher', prompt: 'find X' }, { agentId: 'analyst', prompt: 'analyze Y' }] }, ctx);
 
   A.eq(ro.calls.length, 2, 'two child runs dispatched (one per worker)');
@@ -65,7 +77,56 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   A.eq(parsed[0].agentId, 'researcher', 'result carries the worker agentId');
   A.eq(parsed[0].result, 'out:researcher', "result carries the worker's final assistant text");
   A.eq(parsed[0].reason, 'done', 'result carries the run reason');
-  A.ok(Math.abs(parsed[0].usd - 0.2) < 1e-9, 'result carries the worker spend');
+  A.ok(Math.abs(parsed[0].usd - 0.6) < 1e-9, 'result carries the worker spend');
+  A.eq(treeChecks.map(check => check && check.aggregate), [null, true], 'the first worker fits and later workers see completed spend from earlier workers');
+  A.eq(parsed[1].reason, 'budget', 'the next worker stops when the lead-plus-workers total reaches the shared cap');
+  sharedBudget.finishTreeRun('lead-run', 'lead-run', 0, true);
+}
+
+{
+  const sharedBudget = makeBudget({ caps: {}, clock: { now: () => 0 } });
+  sharedBudget.startTreeRun('lead-run', 'lead-run', 1);
+  let queued;
+  const subagents = {
+    start(meta, runner) { queued = { meta, runner }; return { id: 'subagent-1', runId: meta.runId }; }
+  };
+  const treeChecks = [];
+  const ro = fakeRunOnce(o => {
+    treeChecks.push(sharedBudget.checkTreeRun(o.parentRunId, o.runId, 0.2));
+    return { reason: 'done', messages: [{ role: 'assistant', content: 'background result' }], usd: 0.2 };
+  });
+  const roster = new Map([['researcher', { system: 'R' }]]);
+  const { dispatchTool } = makeOrchestrationTools({
+    runOnce: ro, roster: () => roster, key: 'k', model: 'm', newId: counter(), subagents,
+    registerTreeRun: (treeId, runId) => sharedBudget.registerTreeRun(treeId, runId),
+    finishTreeRun: (treeId, runId, usd) => sharedBudget.finishTreeRun(treeId, runId, usd, false)
+  });
+  await dispatchTool.run({ workers: [{ agentId: 'researcher', prompt: 'background work' }], background: true }, { agentId: 'lead', runId: 'lead-run' });
+  sharedBudget.finishTreeRun('lead-run', 'lead-run', 0, true);
+  await queued.runner({ id: 'subagent-1', runId: queued.meta.runId, signal: new AbortController().signal, emit: () => {}, steer: () => [] });
+  A.eq(ro.calls.length, 1, 'a background worker registered before the lead finished is still dispatched');
+  A.eq(treeChecks, [null], 'the background worker retains a live shared cap after the lead ends');
+}
+
+{
+  const ro = fakeRunOnce();
+  const roster = new Map([['researcher', { system: 'R' }]]);
+  const { dispatchTool } = makeOrchestrationTools({
+    runOnce: ro, roster: () => roster, key: 'k', model: 'm', newId: counter(),
+    registerTreeRun: () => false, finishTreeRun() {}
+  });
+  const out = await dispatchTool.run({ workers: [{ agentId: 'researcher', prompt: 'review' }] }, { agentId: 'lead', runId: 'missing-tree' });
+  A.eq(ro.calls.length, 0, 'worker dispatch fails closed when the lead shared-budget tree is unavailable');
+  A.ok(/shared lead-and-worker spending limit is unavailable/.test(JSON.parse(out.content)[0].result), 'the refusal names the aggregate budget failure');
+}
+
+{
+  const ro = fakeRunOnce();
+  const roster = new Map([['researcher', { system: 'R' }]]);
+  const { dispatchTool } = makeOrchestrationTools({ runOnce: ro, roster: () => roster, key: 'k', model: 'm', newId: counter() });
+  const out = await dispatchTool.run({ workers: [{ agentId: 'researcher', prompt: 'review' }] }, { agentId: 'lead', runId: 'lead-run' });
+  A.eq(ro.calls.length, 0, 'worker dispatch fails closed when the shared-budget hooks are missing');
+  A.ok(/shared lead-and-worker spending limit is unavailable/.test(JSON.parse(out.content)[0].result), 'missing aggregate hooks are reported without dispatch');
 }
 
 // ---- cross-provider dispatch: a worker with its OWN roster provider runs on THAT wire (2026-07-07 escape:
@@ -154,7 +215,10 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 {
   const ro = fakeRunOnce(() => ({ reason: 'done', messages: [{ role: 'assistant', content: 'missing' }], usd: 0, model: 'm', reasoningEffort: 'medium', toolsOk: 1, durationMs: 12 }));
   const roster = new Map([['researcher', { system: 'R' }]]);
-  const { dispatchTool } = makeOrchestrationTools({ runOnce: ro, roster: () => roster, key: 'k', model: 'm', newId: counter(), workerMaxIters: 16 });
+  const { dispatchTool } = makeOrchestrationTools({
+    runOnce: ro, roster: () => roster, key: 'k', model: 'm', newId: counter(), workerMaxIters: 16,
+    registerTreeRun: () => true, finishTreeRun: () => {}
+  });
   const out = await dispatchTool.run({ workers: [{ agentId: 'researcher', prompt: 'Check starnessos.com and read its docs.' }] }, { agentId: 'lead', runId: 'lead-run', emit: () => {} });
   A.eq(ro.calls[0].maxIters, 3, 'direct-domain worker gets a three-turn cap');
   A.eq(ro.calls[0].maxToolCalls, 3, 'direct-domain worker gets a three-tool cap');
@@ -1142,7 +1206,10 @@ const leadCtx = () => ({ agentId: 'agent', emit: () => {} });
       return { reason: 'done', messages: [{ role: 'assistant', content: 'banana47' }], usd: 0.02, durationMs: 4200 };
     });
     const roster = new Map([['strategist-2', { system: 'S' }]]);
-    const { dispatchTool, subagentsTool } = makeOrchestrationTools({ runOnce: ro, roster: () => roster, key: 'k', model: 'm', newId: counter(), subagents, runRecord: id => history.get(id) || null });
+    const { dispatchTool, subagentsTool } = makeOrchestrationTools({
+      runOnce: ro, roster: () => roster, key: 'k', model: 'm', newId: counter(), subagents, runRecord: id => history.get(id) || null,
+      registerTreeRun: () => true, finishTreeRun: () => {}
+    });
     const ctx = { agentId: 'strategist', runId: 'lead_run_1', emit: () => {} };
     const row = JSON.parse((await dispatchTool.run({ workers: [{ agentId: 'strategist-2', prompt: "reply with exactly 'banana47'" }] }, ctx)).content)[0];
     A.eq(ro.calls[0].delegatedBy, 'strategist', 'a worker run is stamped with the lead that delegated it (run history + Dossier read this)');

@@ -54,6 +54,8 @@
     ],
     "properties": [
       "agentId",
+      "budgetAggregate",
+      "budgetCapIsBalance",
       "budgetCapUsd",
       "budgetScope",
       "finishReason",

@@ -137,6 +137,10 @@ async function fireBeat(B, headers) {
     // ===== 4. the agent MUTEX is FREED: a follow-up beat is ACCEPTED (concurrencyGate.inFlight === 0). =====
     // Pre-fix, beat #1 still held the same-agent run mutex, so this beat's model run was refused with
     // "already running" (that refusal text is the observable face of concurrencyGate.inFlight(agentId) > 0).
+    // The ship-wide E-STOP is persistent, so explicitly resume before testing a new dispatch; otherwise the
+    // correct SHIP_HALTED refusal would mask whether the first beat released the agent mutex.
+    const resumed = await (await fetch(B + '/api/halt/resume', { method: 'POST', headers, body: JSON.stringify({ confirm: true }) })).json();
+    A.ok(resumed.ok === true, 'the Commander explicitly resumes before the follow-up dispatch');
     const callsBefore = mock.state.calls;
     const second = await Promise.race([fireBeat(B, headers), sleep(10000).then(() => null)]);
     A.ok(second !== null, 'a follow-up beat settles (the mutex is not wedged)');

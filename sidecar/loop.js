@@ -756,6 +756,7 @@
     const budget = o.budget;
     const authorizePaidCall = typeof o.authorizePaidCall === 'function' ? o.authorizePaidCall : null;
     const isProviderUnmetered = typeof o.isProviderUnmetered === 'function' ? o.isProviderUnmetered : () => false;
+    let paidReceiptSpendUsd = 0, paidReceiptTokens = 0;
     const paidCallReservations = [];
     function releasePaidCallReservations() {
       for (const approval of paidCallReservations.splice(0)) {
@@ -802,8 +803,54 @@
         approval.release();
         throw paidCallBlocked('Q approval was no longer valid before dispatch');
       }
-      paidCallReservations.push(approval);
-      yield* activeProvider.stream(request);
+      if (typeof o.onPaidCallDispatch !== 'function' || typeof o.onPaidCallUncertain !== 'function'
+          || typeof o.onPaidCallReconciled !== 'function' || typeof o.paidCallCost !== 'function') {
+        approval.release();
+        throw paidCallBlocked('durable paid-call reconciliation is unavailable');
+      }
+      let receipt = null, usage = null, truncated = false, settled = false;
+      try {
+        try {
+          receipt = o.onPaidCallDispatch({ approval, request, provider: activeProvider });
+          if (!receipt) throw paidCallBlocked('durable dispatch receipt could not be created');
+          paidCallReservations.push(approval);
+          for await (const event of activeProvider.stream(request)) {
+            if (event && event.type === 'usage') usage = event.usage;
+            if (event && event.type === 'done' && event.truncated) truncated = true;
+            yield event;
+          }
+          const callCost = o.paidCallCost();
+          const actual = usage && callCost && callCost.reconcile(usage, request.model);
+          if (!actual || actual.providerCost !== true || !Number.isFinite(actual.usd) || actual.usd < 0
+              || truncated || signal.aborted) {
+            throw Object.assign(new Error('Paid-call spend is unknown; reconcile the durable receipt before further paid work.'), { code: 'spend_unsettled' });
+          }
+          o.onPaidCallReconciled({ actual, receipt, approval, request });
+          paidReceiptSpendUsd += actual.usd;
+          paidReceiptTokens += (actual.tokensIn || 0) + (actual.tokensOut || 0);
+          settled = true;
+        } finally {
+          if (!settled && receipt) {
+            let partial = null;
+            if (usage) {
+              try {
+                const callCost = o.paidCallCost();
+                if (callCost) partial = callCost.reconcile(usage, request.model);
+              } catch (error) { failNote('loop.paid_call.partial_cost', error); }
+            }
+            o.onPaidCallUncertain({ receipt, approval, request, partial });
+            if (partial && Number.isFinite(partial.usd) && partial.usd >= 0) {
+              paidReceiptSpendUsd += partial.usd;
+              paidReceiptTokens += (partial.tokensIn || 0) + (partial.tokensOut || 0);
+            }
+          }
+        }
+      } finally {
+        const reservationIndex = paidCallReservations.indexOf(approval);
+        if (reservationIndex >= 0) paidCallReservations.splice(reservationIndex, 1);
+        try { approval.release(); }
+        catch (error) { failNote('loop.paid_call.release', error); }
+      }
     }
     function providerWithPaidApproval(activeProvider) {
       if (!authorizePaidCall) return activeProvider;
@@ -1238,6 +1285,8 @@
       if (reason === 'budget' && (bs === 'run' || bs === 'agent' || bs === 'day' || bs === 'week' || bs === 'month' || bs === 'global')) {
         endPayload.budgetScope = bs;
         if (typeof extra.budgetCapUsd === 'number' && isFinite(extra.budgetCapUsd)) endPayload.budgetCapUsd = extra.budgetCapUsd;
+        if (extra.budgetAggregate === true) endPayload.budgetAggregate = true;
+        if (extra.budgetCapIsBalance === true) endPayload.budgetCapIsBalance = true;
         // the UNPRICED-token ceiling: name the model the seatbelt could not price so the stop is legible
         // ("hit the 2,000,000-token ceiling for unpriced model X") instead of a $-cap with no dollar figure.
         if (extra.unpricedModel) {
@@ -1250,8 +1299,17 @@
       const tail = messages[messages.length - 1];
       const terminalText = tail && tail.role === 'assistant' && !tail.tool_calls ? String(tail.content == null ? '' : tail.content) : '';
       const out = { reason, messages, text: terminalText, usd: spentUsd, turns, tokens: spentTokens, model, unpricedUsage: unpricedUsage.slice() };
+      if (paidReceiptSpendUsd > 0 || paidReceiptTokens > 0) {
+        out.paidReceiptSpendUsd = paidReceiptSpendUsd;
+        out.paidReceiptTokens = paidReceiptTokens;
+      }
       if (cut) out.finishReason = cut;
-      if (endPayload.budgetScope) { out.budgetScope = endPayload.budgetScope; if (endPayload.budgetCapUsd != null) out.budgetCapUsd = endPayload.budgetCapUsd; }
+      if (endPayload.budgetScope) {
+        out.budgetScope = endPayload.budgetScope;
+        if (endPayload.budgetCapUsd != null) out.budgetCapUsd = endPayload.budgetCapUsd;
+        if (endPayload.budgetAggregate === true) out.budgetAggregate = true;
+        if (endPayload.budgetCapIsBalance === true) out.budgetCapIsBalance = true;
+      }
       if (endPayload.unpricedModel) {
         out.unpricedModel = endPayload.unpricedModel; out.unpricedTokens = endPayload.unpricedTokens; out.unpricedCapTokens = endPayload.unpricedCapTokens;
         out.budgetNote = 'stopped: ' + endPayload.unpricedTokens.toLocaleString('en-US') + ' tokens on unpriced model ' + endPayload.unpricedModel + ' reached the ' + endPayload.unpricedCapTokens.toLocaleString('en-US') + '-token ceiling (no published rate - set SKYNET_MODEL_PRICES or SKYNET_MAX_UNPRICED_TOKENS)';
@@ -1547,6 +1605,10 @@
       if (budget) {
         const b = budget.check(spentUsd);
         if (b && b.unknown) {
+          if (b.code === 'aggregate_budget_unavailable') {
+            emit('agent.run.error', { agentId, runId, message: 'The shared lead-and-worker spending limit is unavailable, so this run cannot safely continue.', transient: false });
+            return end('error', { failureStage: 'budget', failureCode: b.code });
+          }
           // name the fix that works for THIS cause: a restart replays a failed save, but never settles an interrupted run
           const message = b.cause === 'unsettled'
             ? 'An earlier run was interrupted before its spend was recorded, so the spending limits you set can’t be checked. Settle it in SETTINGS › SPENDING LIMITS.'
@@ -1556,7 +1618,10 @@
           emit('agent.run.error', { agentId, runId, message, transient: false });
           return end('error', { failureStage: 'budget', failureCode: 'spend_history_unavailable' });
         }
-        if (b) return end('budget', { budgetScope: b.scope, budgetCapUsd: b.cap });
+        if (b) return end('budget', {
+          budgetScope: b.scope, budgetCapUsd: b.cap, budgetAggregate: b.aggregate === true,
+          budgetCapIsBalance: b.capIsBalance === true
+        });
       }
       return null;
     }

@@ -31,7 +31,7 @@ const ImageTask = require('./image-task.js');
 const { makeCostEngine } = require('./cost.js');
 const { makeLedger } = require('./ledger.js');
 const { makeBudget } = require('./budget.js');
-const { conservativeCatalogChargeBound, withPaidCallApproval, makePaidCallApproval } = require('./paid-call-approval.js');
+const { conservativeCatalogChargeBound, withPaidCallApproval, usesDurablePaidCallReceipts, makePaidCallApproval } = require('./paid-call-approval.js');
 const { makeCredits } = require('./credits.js');   // managed-credit backend adapter (inert unless STARNET_CREDITS_URL is set)
 const { makeTierList } = require('./tierlist.js');   // editorial model tier list from the linked cloud (picker badges)
 const { makeCreditsLink } = require('./credits-link.js');   // device-pairing client + durable link config (inert unless STARNET_CLOUD_URL is set)
@@ -3235,7 +3235,7 @@ async function runReflection(o) {
     clearTimeout(timer);
     // book the reflection's own spend into the append-only ledger so the day/global pools stay honest (the run
     // already booked the loop's spend before this fired). A second entry for the same runId just sums.
-    if (usd) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
+    if (usd && !usesDurablePaidCallReceipts(provider)) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
   }
 }
 
@@ -3314,7 +3314,7 @@ async function runFailureReview(o) {
   finally {
     clearTimeout(timer);
     // book the review's own spend into the append-only ledger (a second entry for the same runId just sums).
-    if (usd) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
+    if (usd && !usesDurablePaidCallReceipts(provider)) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
   }
 }
 
@@ -3403,7 +3403,7 @@ async function runStudy(o) {
   } catch (e) { console.warn('[study] pass failed:', (e && e.message) || e); }
   finally {
     clearTimeout(timer);
-    if (usd) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
+    if (usd && !usesDurablePaidCallReceipts(provider)) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
   }
 }
 
@@ -3475,7 +3475,7 @@ async function runThreadMine(o) {
   } catch (e) { console.warn('[threads] mine failed:', (e && e.message) || e); }
   finally {
     clearTimeout(timer);
-    if (usd) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
+    if (usd && !usesDurablePaidCallReceipts(provider)) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
   }
 }
 
@@ -3617,7 +3617,9 @@ async function runBackgroundSkillReview(o) {
   finally {
     clearTimeout(timer);
     if (result && result.usd) {
-      try { ledger.record({ runId: reviewRunId, agentId, turns: result.turns || 0, usd: result.usd || 0, tokens: result.tokens || 0, unmetered }); } catch (_) {}
+      if (!usesDurablePaidCallReceipts(provider)) {
+        try { ledger.record({ runId: reviewRunId, agentId, turns: result.turns || 0, usd: result.usd || 0, tokens: result.tokens || 0, unmetered }); } catch (_) {}
+      }
     }
   }
 }
@@ -3673,7 +3675,9 @@ async function runSkillCurator(o) {
   finally {
     clearTimeout(timer);
     if (result && result.usd) {
-      try { ledger.record({ runId: curatorRunId, agentId, turns: result.turns || 0, usd: result.usd || 0, tokens: result.tokens || 0, unmetered }); } catch (_) {}
+      if (!usesDurablePaidCallReceipts(provider)) {
+        try { ledger.record({ runId: curatorRunId, agentId, turns: result.turns || 0, usd: result.usd || 0, tokens: result.tokens || 0, unmetered }); } catch (_) {}
+      }
     }
   }
 }
@@ -7239,7 +7243,7 @@ async function runScoutCycle(o) {
   } finally {
     clearTimeout(timer);
     // book the cycle's own spend into the append-only ledger (same discipline as reflection/study).
-    if (usd) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
+    if (usd && !usesDurablePaidCallReceipts(provider)) { try { ledger.record({ runId, agentId, turns: 0, usd, tokens, model: model || '', unmetered }); } catch (_) {} }
   }
 }
 
@@ -20136,6 +20140,8 @@ async function runOnceCore(o) {
     // deliberately NOT reusing `agentFullAccess` (declared further down) so this stays order-independent.
     approvalPosture: () => (!hostPowerWithheldFor(o) && (FULL_ACCESS || ((agentRoster.get(agentId) || {}).approvalMode === 'full'))) ? 'full' : 'ask',
     perWorker: ORCH_PER_WORKER, workerMaxIters: ORCH_WORKER_MAX_ITERS, newId: () => crypto.randomUUID(),
+    registerTreeRun: (treeId, childRunId) => budget.registerTreeRun(treeId, childRunId),
+    finishTreeRun: (treeId, childRunId, spend) => budget.finishTreeRun(treeId, childRunId, spend, false),
     dispatchTimeoutMs: ORCH_DISPATCH_TIMEOUT_MS,   // minutes, not the 30s fast-tool cap (see constant)
     // Saved session metadata is available headlessly; visual delivery still uses
     // the page bridge and recovers from the durable run ledger on reconnect.
@@ -21118,7 +21124,18 @@ async function runOnceCore(o) {
   // The dispatch receipt names where this run's charge will show (provider/model it started on, managed or not) and the
   // per-run limit it started with, so an interrupted run can be settled by the Commander from the right dashboard.
   const runReceiptMeta = () => ({ provider: providerId, model, managed: managedRun, runCapUsd });
-  const runBudget = { check: (spentThisRun) => providerUnmetered ? null : budget.check(runId, agentId, spentThisRun, Date.now(), emit, runReceiptMeta) };
+  // Delegated workers share the lead's effective run ceiling; their own runCapUsd remains an additional local ceiling.
+  const runTreeId = o.delegatedBy && o.parentRunId ? String(o.parentRunId) : String(runId);
+  const runTreeRoot = runTreeId === String(runId);
+  const runTreeStarted = !runTreeRoot || budget.startTreeRun(runTreeId, String(runId), runCapUsd, runCapIsBalance);
+  let paidLedgerOffsetUsd = 0, paidLedgerOffsetTokens = 0;
+  const runBudget = { check: (spentThisRun) => {
+    if (!runTreeStarted) return { unknown: true, code: 'aggregate_budget_unavailable' };
+    const aggregate = budget.checkTreeRun(runTreeId, String(runId), spentThisRun);
+    if (aggregate) return aggregate;
+    return providerUnmetered ? null
+      : budget.check(runId, agentId, Math.max(0, spentThisRun - paidLedgerOffsetUsd), Date.now(), emit, runReceiptMeta);
+  } };
   const authorizePaidCall = async ({ provider: activeProvider, request, model: callModel, spentUsd, runCapUsd: callRunCap, signal: callSignal }) => {
     const quote = conservativeCatalogChargeBound(activeProvider, request);
     const now = Date.now();
@@ -21180,7 +21197,18 @@ async function runOnceCore(o) {
     spentUsd: () => paidAuxSpentUsd,
     runCapUsd,
     cost: () => cost,
-    isUnmetered: () => providerUnmetered || strictFinance.isVerifiedZeroCostProvider(activeProviderId, baseUrl)
+    isUnmetered: () => providerUnmetered || strictFinance.isVerifiedZeroCostProvider(activeProviderId, baseUrl),
+    onDispatch: ({ approval, request }) => {
+      const receipt = { id: 'paid-call-' + approval.requestId, model: request.model };
+      beginPaidSpendReceipt(receipt.id, agentId, activeProviderId, receipt.model, runCapUsd);
+      return receipt;
+    },
+    onUncertain: ({ dispatchContext }) => ledger.markRunUnsettled(dispatchContext.id),
+    onReconciled: (actual, receipt) => ledger.recordStrict({
+      runId: receipt.id, agentId, turns: 0, usd: actual.usd,
+      tokens: (actual.tokensIn || 0) + (actual.tokensOut || 0), model: receipt.model, unmetered: false
+    }),
+    onSettled: actual => { paidAuxSpentUsd += actual.usd || 0; }
   });
   auxVisionProvider = paidAuxProvider;
 
@@ -22241,7 +22269,7 @@ async function runOnceCore(o) {
     // BALANCE CEILING (additive, like completionVerdict below): this run's per-run stop fired at the ceiling admission
     // clamped to the StarNet balance, so every stop line names the balance + the top-up door, not a cap to raise.
     // A failover's own (lower) ceiling or the unpriced-token seatbelt carries a different cap and is left alone.
-    if (runCapIsBalance && name === 'agent.run.end' && payload && payload.runId === runId && payload.reason === 'budget' && payload.budgetScope === 'run'
+    if (runCapIsBalance && name === 'agent.run.end' && payload && payload.runId === runId && payload.reason === 'budget' && payload.budgetScope === 'run' && payload.budgetAggregate !== true
       && typeof payload.budgetCapUsd === 'number' && Math.abs(payload.budgetCapUsd - runCapUsd) < 1e-9) payload = Object.assign({}, payload, { budgetCapIsBalance: true });
     if (((taskBrief || imageTask) || o.postconditions != null) && name === 'agent.run.end' && payload && payload.runId === runId && payload.reason === 'done') {
       bufferedTaskEnd = payload; return;
@@ -22380,6 +22408,27 @@ async function runOnceCore(o) {
       authorizePaidCall: financeMigration.mode().mode === 'deny-list' ? authorizePaidCall : null,
       isProviderUnmetered: () => providerUnmetered
         || strictFinance.isVerifiedZeroCostProvider(activeProviderId, baseUrl),
+      paidCallCost: () => cost,
+      onPaidCallDispatch: ({ approval, request }) => {
+        const receipt = { id: 'paid-call-' + approval.requestId, model: request.model };
+        beginPaidSpendReceipt(receipt.id, agentId, activeProviderId, receipt.model, runCapUsd);
+        return receipt;
+      },
+      onPaidCallUncertain: ({ receipt, partial }) => {
+        ledger.markRunUnsettled(receipt.id);
+        if (partial && Number.isFinite(partial.usd) && partial.usd >= 0) {
+          paidLedgerOffsetUsd += partial.usd;
+          paidLedgerOffsetTokens += (partial.tokensIn || 0) + (partial.tokensOut || 0);
+        }
+      },
+      onPaidCallReconciled: ({ actual, receipt }) => {
+        ledger.recordStrict({
+          runId: receipt.id, agentId, turns: 0, usd: actual.usd,
+          tokens: (actual.tokensIn || 0) + (actual.tokensOut || 0), model: receipt.model, unmetered: false
+        });
+        paidLedgerOffsetUsd += actual.usd;
+        paidLedgerOffsetTokens += (actual.tokensIn || 0) + (actual.tokensOut || 0);
+      },
       microCompaction: !/^(0|false|off|no)$/i.test(String(ENV('COMPACT_MICRO') || '').trim()),   // free elision tier before any paid fold (off: STARNET_COMPACT_MICRO=0)
       // P0.2 credential rotation: the live key + a hook the loop calls as it rotates away from a failed one,
       // so a rate-limit/auth/billing key gets a cooldown (credPool) and isn't tried first next run.
@@ -22543,7 +22592,9 @@ async function runOnceCore(o) {
     const finalUsd = effectiveRunUsd({ usd: (result && result.usd) || 0, mediaUsd, unmetered: runUnmetered, unpricedUsage: result && result.unpricedUsage, priceOf: provider && provider.priceOf });
     const finalTurns = (result && result.turns) || 0;
     const finalTokens = (result && result.tokens) || 0;
-    try { ledger.record({ runId, agentId, turns: finalTurns, usd: finalUsd, tokens: finalTokens, model: finalModel, unmetered: runUnmetered && mediaUsd === 0 }); } catch (_) {}
+    const aggregateLedgerUsd = Math.max(0, finalUsd - paidLedgerOffsetUsd);
+    const aggregateLedgerTokens = Math.max(0, finalTokens - paidLedgerOffsetTokens);
+    try { ledger.record({ runId, agentId, turns: finalTurns, usd: aggregateLedgerUsd, tokens: aggregateLedgerTokens, model: finalModel, unmetered: runUnmetered && mediaUsd === 0 }); } catch (_) {}
     // managed-credit SETTLE: reconcile the reservation to the real spend — refund the unused headroom to the
     // account (billing.js caps finalUsd at the reservation). Inert/no-op unless this run actually reserved credit.
     if (billed) { try { credits.finishRun({ runId, agentId, usd: finalUsd, tokens: finalTokens, turns: finalTurns, reason: (result && result.reason) || 'done' }); } catch (_) {} }
@@ -22623,6 +22674,7 @@ async function runOnceCore(o) {
     if (loadedSkills.length) {
       try { skillStore.markUsed(agentId, loadedSkills.map(s => s.id)); } catch (e) { failNote('skill.markUsed', e); }
     }
+    budget.finishTreeRun(runTreeId, String(runId), finalUsd, runTreeRoot);
     budget.clearLive(runId);
   }
 

@@ -8,7 +8,7 @@
      runOnce   : the SAME run host the browser/cron use (injected to avoid a require cycle) — async (o) -> result
      roster    : () -> Map(agentId -> { system, name, model }) — the live crew identities (pushed by the browser)
      key       : this run's API key (per-run)        model : the lead's model (worker fallback)
-     perWorker : per-WORKER USD ceiling (a runaway worker can't blow the lead's per-run cap)
+     perWorker : per-WORKER USD ceiling (in addition to the shared lead-plus-workers per-run cap)
      workerMaxIters: optional per-WORKER iteration ceiling (0/omitted = unlimited)
      newId     : () -> a fresh runId for each child (crypto.randomUUID, injected so this UMD stays dep-free)
      maxWorkers: optional cap on workers per dispatch (0/omitted = unlimited)
@@ -342,7 +342,34 @@
 
   function makeOrchestrationTools(deps) {
     deps = deps || {};
-    const runOnce = deps.runOnce;
+    const runOnceHost = deps.runOnce;
+    const runOnce = async options => {
+      const o = options || {};
+      const treeId = o.delegatedBy && o.parentRunId ? String(o.parentRunId) : '';
+      const runId = String(o.runId || '');
+      const registerTreeRun = deps.registerTreeRun;
+      const finishTreeRun = deps.finishTreeRun;
+      const hasTree = !!(treeId && runId);
+      const preRegistered = o.sharedBudgetTreeRegistered === true;
+      if (hasTree && (typeof registerTreeRun !== 'function' || typeof finishTreeRun !== 'function')) {
+        throw new Error('the shared lead-and-worker spending limit is unavailable; no worker request was sent');
+      }
+      if (hasTree && !preRegistered && registerTreeRun(treeId, runId) !== true) {
+        throw new Error('the shared lead-and-worker spending limit is unavailable; no worker request was sent');
+      }
+      let result;
+      try {
+        const hostOptions = Object.assign({}, o);
+        delete hostOptions.sharedBudgetTreeRegistered;
+        result = await runOnceHost(hostOptions);
+        return result;
+      } finally {
+        if (hasTree) {
+          const spend = result && typeof result.usd === 'number' && Number.isFinite(result.usd) && result.usd >= 0 ? result.usd : null;
+          finishTreeRun(treeId, runId, spend, false);
+        }
+      }
+    };
     const roster = (typeof deps.roster === 'function') ? deps.roster : (() => new Map());
     const key = deps.key;
     const model = deps.model;
@@ -691,6 +718,7 @@
               signal: ac ? ac.signal : parentSignal,   // own controller when this worker has a wall clock (see above)
               runId: workerRunId, trigger: 'directive', surface: 'autonomous',
               parentRunId: ctx && ctx.runId, delegatedBy: (ctx && ctx.agentId) || '',
+              sharedBudgetTreeRegistered: o2.sharedBudgetTreeRegistered === true,
               // SESSION TARGETING: the run host files a run under its streamId (runStore.record + the durable
               // transcript) and scopes its working memory to that stream. Absent -> undefined, byte-identical to
               // the pre-2026-07-30 call. This is the DURABLE half; deliverToSession is the visible one.
@@ -707,7 +735,7 @@
               // permissions-surface decision, not something to fix by editing this comment.
               consent: ctx && ctx.consent,
               extraObjects: WORKER_KIT,
-              maxCostUsd: perWorker,           // a runaway worker can't blow the lead's per-run ceiling
+              maxCostUsd: perWorker,           // the child cap is tighter when set; the host also enforces the shared tree cap
               maxIters: bounded ? lowerPositive(workerMaxIters, bounded.workerMaxIters) : workerMaxIters,
               maxToolCalls: bounded ? bounded.workerMaxTools : undefined,
               steer: typeof o2.steer === 'function' ? o2.steer : undefined
@@ -795,14 +823,28 @@
           if (!subagents || typeof subagents.start !== 'function') return { content: 'background subagents unavailable (no subagent manager)', summary: 'error' };
           const started = jobs.map(job => {
             if (job.error) return { agentId: job.agentId, reason: 'error', result: job.error };
+            const workerRunId = newId();
+            const treeId = String((ctx && ctx.runId) || '');
+            const hasTree = !!treeId;
+            if (hasTree && (typeof deps.registerTreeRun !== 'function' || typeof deps.finishTreeRun !== 'function'
+                || deps.registerTreeRun(treeId, workerRunId) !== true)) {
+              return { agentId: job.agentId, reason: 'error', result: 'the shared lead-and-worker spending limit is unavailable; no worker request was sent' };
+            }
             // parentRunId: a CANCELLED lead run cancels this worker too (subagents.cancelChildren); a lead that ends
             // normally leaves it running — outliving the call is what background:true is for.
-            return subagents.start({ ...projectOptions(job.sessionContext || ctx), leadId, parentRunId: (ctx && ctx.runId) || '', parentStreamId: deps.coordinateResults === true && ctx && ctx.streamId !== 'global' ? ctx.streamId : '', streamId: job.streamId || '', agentId: job.agentId, prompt: job.prompt, context: job.context, runId: newId(), resultSchema: job.resultSchema, originLimits: originLimitsOf(ctx) }, async (h) => {
-              const r = await runWorker(job, { runId: h.runId, signal: h.signal, emit: h.emit, steer: h.steer });
-              return { status: r.reason === 'done' ? 'done' : 'error', reason: r.reason, result: r.result, usd: r.usd || 0,
-                structuredResult: r.structuredResult, validation: r.validation, repairRunId: r.repairRunId, artifacts: r.artifacts,
-                taintedBy: r.taintedBy || '' };
-            });
+            try {
+              const record = subagents.start({ ...projectOptions(job.sessionContext || ctx), leadId, parentRunId: (ctx && ctx.runId) || '', parentStreamId: deps.coordinateResults === true && ctx && ctx.streamId !== 'global' ? ctx.streamId : '', streamId: job.streamId || '', agentId: job.agentId, prompt: job.prompt, context: job.context, runId: workerRunId, resultSchema: job.resultSchema, originLimits: originLimitsOf(ctx) }, async (h) => {
+                const r = await runWorker(job, { runId: h.runId, signal: h.signal, emit: h.emit, steer: h.steer, sharedBudgetTreeRegistered: hasTree });
+                return { status: r.reason === 'done' ? 'done' : 'error', reason: r.reason, result: r.result, usd: r.usd || 0,
+                  structuredResult: r.structuredResult, validation: r.validation, repairRunId: r.repairRunId, artifacts: r.artifacts,
+                  taintedBy: r.taintedBy || '' };
+              });
+              if (hasTree && (!record || !record.id)) deps.finishTreeRun(treeId, workerRunId, 0);
+              return record;
+            } catch (error) {
+              if (hasTree) deps.finishTreeRun(treeId, workerRunId, null);
+              return { agentId: job.agentId, reason: 'error', result: 'background worker could not be started: ' + ((error && error.message) || error) };
+            }
           });
           const startedRows = started.concat(overflowRows());
           return { content: JSON.stringify(startedRows), summary: 'started ' + started.filter(r => r && r.id).length + ' background worker(s)' + overflowNote };

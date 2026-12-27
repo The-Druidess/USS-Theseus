@@ -234,8 +234,10 @@
 
   /* A terminal reason the user must be TOLD about, because the transcript alone looks like a normal stop.
      Returned as a plain sentence appended as a final agent message chunk. */
-  function endNote(reason, atBalance) {
+  function endNote(reason, atBalance, aggregate) {
     const r = str(reason);
+    if (r === 'budget' && aggregate && atBalance === true) return '\n\n(stopped: the lead and its workers used what was left on the StarNet balance — add credits in StarNet under SETTINGS → AI & MODELS.)';
+    if (r === 'budget' && aggregate) return '\n\n(stopped: the lead and its workers reached their shared spend cap — raise it in StarNet under SETTINGS › SPENDING LIMITS.)';
     // a StarNet run whose ceiling admission clamped to the balance (agent.run.end budgetCapIsBalance): raising a cap
     // does nothing — the wallet ran out
     if (r === 'budget' && atBalance === true) return '\n\n(stopped: this run used what was left on your StarNet balance — add credits in StarNet under SETTINGS → AI & MODELS.)';
@@ -396,13 +398,20 @@
       let answer = '';
       let leadRunId = '';
       let stopAtBalance = false;   // this run's own budget stop was the StarNet balance (agent.run.end budgetCapIsBalance)
+      let stopAggregateBudget = false;
       const seen = new Map();   // callId -> { name, args }
 
       const onEvent = (name, payload) => {
         const q = payload || {};
         if (name === 'agent.run.start') { runId = str(q.runId); if (!leadRunId) leadRunId = runId; return; }
         // only the LEAD's end speaks for this turn (a delegated worker's run.end rides the same stream)
-        if (name === 'agent.run.end') { if (leadRunId && str(q.runId) === leadRunId) stopAtBalance = q.budgetCapIsBalance === true; return; }
+        if (name === 'agent.run.end') {
+          if (leadRunId && str(q.runId) === leadRunId) {
+            stopAtBalance = q.budgetCapIsBalance === true;
+            stopAggregateBudget = q.budgetAggregate === true;
+          }
+          return;
+        }
 
         if (name === 'agent.token') {
           const delta = str(q.delta);
@@ -514,7 +523,7 @@
         s.run = null;
       }
 
-      const note = endNote(reason, stopAtBalance);
+      const note = endNote(reason, stopAtBalance, stopAggregateBudget);
       if (note) messageChunk(sessionId, note);
       if (answer.trim()) s.messages.push({ role: 'assistant', content: answer });
       if (s.messages.length > MAX_TURNS_KEPT) s.messages = s.messages.slice(-MAX_TURNS_KEPT);
