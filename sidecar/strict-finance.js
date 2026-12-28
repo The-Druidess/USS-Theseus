@@ -464,7 +464,10 @@ function makeStrictFinance(opts) {
       auditNonBlocking('route', method + ' ' + operation);
       return null;
     }
-    if (method === 'POST' && url.pathname === '/api/channels/handoff') return null;
+    if (method === 'POST' && url.pathname === '/api/channels/handoff') {
+      auditNonBlocking('route', 'POST /api/channels/handoff');
+      return null;
+    }
     if (method === 'POST' && ['/api/channels/slack/connect', '/api/channels/slack/owner/pair', '/api/channels/slack/bots/connect'].includes(url.pathname)
         || (method === 'POST' && /^\/api\/channels\/slack\/bots\/[A-Z0-9]{2,21}\/(?:connect|owner\/pair)$/.test(url.pathname))) {
       try { assertSlackAuthorized('route:' + url.pathname); }
@@ -477,7 +480,7 @@ function makeStrictFinance(opts) {
       return refusal('this service is suspended in local-only mode.').message;
     }
     if (method === 'POST' && ['/api/quests/mint', '/api/quests/notes', '/api/quests/update',
-      '/api/quests/confirm', '/api/finance/directive'].includes(url.pathname)) {
+      '/api/quests/confirm'].includes(url.pathname)) {
       if (issue) return refusal('policy storage is unavailable or invalid.').message;
       try { allow('route', method + ' ' + url.pathname); }
       catch (error) { return error.message; }

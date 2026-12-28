@@ -189,12 +189,15 @@ noAudit.assertTool({ name: 'terminal.stop' }, { provenance: 'host' });
   const entries = [];
   const audited = makeStrictFinance({ read: () => config, onError() {},
     audit: { record: (...entry) => { entries.push(entry); return true; } } });
+  assert.equal(audited.routeRefusal('POST', '/api/channels/handoff'), null,
+    'the local human routing escape hatch remains available');
   audited.assertTool({ name: 'treasury.status' }, { provenance: 'host' });
   audited.assertTool({ name: 'terminal.stop' }, { provenance: 'host' });
   audited.assertTool({ name: 'station.control', args: { action: 'estop.engage' } }, { provenance: 'host' });
   audited.assertTool({ name: 'loop.manage', args: { action: 'pause' } }, { provenance: 'host' });
   audited.assertTool({ name: 'routine.manage', args: { action: 'pause' } }, { provenance: 'host' });
   assert.deepEqual(entries.map(entry => entry[2]), [
+    'POST /api/channels/handoff',
     'treasury.status', 'terminal.stop', 'station.control:safety-stop', 'loop.manage:pause', 'routine.manage:pause'
   ], 'status reads and safety decisions are audited');
   for (const route of ['/api/halt', '/api/cancel', '/api/lifecycle/quit', '/api/channels/slack/disconnect',
@@ -202,6 +205,7 @@ noAudit.assertTool({ name: 'terminal.stop' }, { provenance: 'host' });
     assert.equal(audited.routeRefusal('POST', route), null);
   }
   assert.deepEqual(entries.filter(entry => entry[1] === 'route').map(entry => entry[2]), [
+    'POST /api/channels/handoff',
     'POST /api/halt', 'POST /api/cancel', 'POST /api/lifecycle/quit',
     'POST /api/channels/slack/disconnect', 'POST /api/routing/steptest/[id]/stop',
     'POST /api/routing/sample/stop', 'POST /api/channels/slack/bots/[id]/owner/revoke'
@@ -213,9 +217,11 @@ noAudit.assertTool({ name: 'terminal.stop' }, { provenance: 'host' });
   throwingAudit.assertTool({ name: 'terminal.stop' }, { provenance: 'host' });
   throwingAudit.assertLoopStop({ action: 'stop' });
   assert.equal(throwingAudit.routeRefusal('POST', '/api/halt'), null, 'a throwing audit must not block E-STOP');
+  assert.equal(throwingAudit.routeRefusal('POST', '/api/channels/handoff'), null,
+    'a throwing audit must not block the local human routing escape hatch');
   assert.equal(throwingAudit.routeRefusal('POST', '/api/channels/slack/disconnect'), null, 'a throwing audit must not block disconnect');
   assert.equal(throwingAudit.routeRefusal('POST', '/api/routing/sample/stop'), null, 'a throwing audit must not block sample stop');
-  assert.deepEqual(errors, ['audit failed', 'audit failed', 'audit failed', 'audit failed', 'audit failed', 'audit failed'],
+  assert.deepEqual(errors, ['audit failed', 'audit failed', 'audit failed', 'audit failed', 'audit failed', 'audit failed', 'audit failed'],
     'audit errors are reported without blocking status or safety stops');
 }
 assert.match(noAudit.routeRefusal('POST', '/api/quests/mint'), /audit storage/);
