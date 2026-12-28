@@ -369,6 +369,7 @@ const RecipeDrift = require('./recipe-drift.js');                      // golden
 const { makeProvenanceIndex } = require('./deliverable-provenance.js'); // WHO made a deliverable + WHAT project it belongs to, derived from the run log
 const { makeQuestStore } = require('./quest-store.js'); // QUEST V2 §A: station-wide harness-owned quest ledger (contract-enforced)
 const { makeJourneyStore } = require('./journey-store.js'); // Commander journey: verified outcomes -> mastery/adaptation/evolution (never XP or gating)
+const PrimeRevenueGoal = require('./prime-revenue-goal.js');
 const { makeQuestTools } = require('./tools/builtin/quests.js'); // QUEST V2 §B: quest.update — the agent's read/write reach into the ledger
 const { makeCrewDirectiveTool, DIRECTIVE_LANGUAGE } = require('./tools/builtin/crew-directive.js');
 const { questBlock, withQuests } = require('./questinject.js'); // QUEST V2 §B: fold an agent's OPEN quests into its system prompt (pure, dossierinject idiom)
@@ -11679,6 +11680,7 @@ const ROUTES = [
   { m: 'POST', exact: '/api/agent/delete', h: handleAgentDelete },
   { m: 'POST', exact: '/api/dossier', h: handleDossier },
   { m: 'POST', exact: '/api/goals', h: handleGoals },   // GROWTH Tier 2: the active goal-arc summary for cron personas
+  { m: 'GET', exact: '/api/prime-revenue-goal', h: handlePrimeRevenueGoal },
   { m: ['GET', 'POST'], exact: '/api/journey', h: handleJourney }, // verified Commander journey, mastery, adaptation, expressive station evolution
   { m: 'POST', exact: '/api/channels/telegram/disconnect', h: handleChannelDisconnect },
   { m: 'POST', exact: '/api/channels/telegram/bots/connect', h: handleTelegramBotAdd },
@@ -18296,6 +18298,18 @@ async function handleGoals(req, res) {
   commanderGoals.set(body && body.goal);
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ ok: true, goal: commanderGoals.get() }));
+}
+
+async function handlePrimeRevenueGoal(req, res) {
+  const json = (code, obj) => {
+    res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(obj));
+  };
+  const clearance = Number(req.headers['x-starnet-clearance-level']);
+  if (!Number.isInteger(clearance) || clearance < 0 || clearance > 5) {
+    return json(403, { ok: false, error: 'verified clearance level required' });
+  }
+  return json(200, PrimeRevenueGoal.readGoal(clearance, [], PrimeRevenueGoal.TENTATIVE_LAUNCH_DATE, Date.now()));
 }
 
 // GET /api/journey is the one truthful read-model for journey UI + prompt adaptation.
