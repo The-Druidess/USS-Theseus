@@ -370,6 +370,7 @@ const { makeProvenanceIndex } = require('./deliverable-provenance.js'); // WHO m
 const { makeQuestStore } = require('./quest-store.js'); // QUEST V2 §A: station-wide harness-owned quest ledger (contract-enforced)
 const { makeJourneyStore } = require('./journey-store.js'); // Commander journey: verified outcomes -> mastery/adaptation/evolution (never XP or gating)
 const PrimeRevenueGoal = require('./prime-revenue-goal.js');
+const TheseusRepairContract = require('./theseus-repair-contract.js');
 const { makeQuestTools } = require('./tools/builtin/quests.js'); // QUEST V2 §B: quest.update — the agent's read/write reach into the ledger
 const { makeCrewDirectiveTool, DIRECTIVE_LANGUAGE } = require('./tools/builtin/crew-directive.js');
 const { questBlock, withQuests } = require('./questinject.js'); // QUEST V2 §B: fold an agent's OPEN quests into its system prompt (pure, dossierinject idiom)
@@ -11681,6 +11682,7 @@ const ROUTES = [
   { m: 'POST', exact: '/api/dossier', h: handleDossier },
   { m: 'POST', exact: '/api/goals', h: handleGoals },   // GROWTH Tier 2: the active goal-arc summary for cron personas
   { m: 'GET', exact: '/api/prime-revenue-goal', h: handlePrimeRevenueGoal },
+  { m: 'GET', exact: '/api/theseus/repair-status', h: handleTheseusRepairStatus },
   { m: ['GET', 'POST'], exact: '/api/journey', h: handleJourney }, // verified Commander journey, mastery, adaptation, expressive station evolution
   { m: 'POST', exact: '/api/channels/telegram/disconnect', h: handleChannelDisconnect },
   { m: 'POST', exact: '/api/channels/telegram/bots/connect', h: handleTelegramBotAdd },
@@ -18310,6 +18312,32 @@ async function handlePrimeRevenueGoal(req, res) {
     return json(403, { ok: false, error: 'verified clearance level required' });
   }
   return json(200, PrimeRevenueGoal.readGoal(clearance, [], PrimeRevenueGoal.TENTATIVE_LAUNCH_DATE, Date.now()));
+}
+
+async function handleTheseusRepairStatus(req, res) {
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify({
+    ok: true,
+    autonomy: TheseusRepairContract.autonomyEffective(null, null),
+    roster: TheseusRepairContract.APPROVED_ROSTER,
+    c40: {
+      launchDate: TheseusRepairContract.TENTATIVE_LAUNCH_DATE,
+      launchDateStatus: 'tentative',
+      source: 'Firefly III',
+      liveProgress: 'unknown'
+    },
+    liveEnforcement: {
+      denyListApproved: false,
+      precedenceChangeApproved: false,
+      canaryApproved: false,
+      directivePublicationApproved: false
+    },
+    evidence: {
+      fastSuite: 'not-run',
+      httpSuite: 'not-run',
+      liveValues: 'not-observed'
+    }
+  }));
 }
 
 // GET /api/journey is the one truthful read-model for journey UI + prompt adaptation.
